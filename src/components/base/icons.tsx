@@ -269,6 +269,16 @@ export const IconChartOutline16 = () => (
 )
 
 /** 设置图标直接绘制路径，各实例在侧边栏和弹窗中独立显示。 */
+/** 闭合挂锁图标，用于锁定探索 Vault。 */
+export const IconLockOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path
+      d="M8 1.5c-1.933 0-3.5 1.567-3.5 3.5v1.5h-1C2.948 6.5 2.5 6.948 2.5 7.5v5.5c0 .552.448 1 1 1h9c.552 0 1-.448 1-1V7.5c0-.552-.448-1-1-1h-1V5c0-1.933-1.567-3.5-3.5-3.5zm2 4.5H6V5c0-1.105.895-2 2-2s2 .895 2 2v1zM8 8.25c.552 0 1 .448 1 1s-.448 1-1 1-1-.448-1-1 .448-1 1-1z"
+      fill="currentColor"
+    />
+  </svg>
+)
+
 export const IconSettingsOutline16 = () => (
   <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path

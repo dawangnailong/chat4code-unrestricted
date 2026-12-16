@@ -128,7 +128,7 @@ export const CustomCotButton = ({
                   className={styles.settingsButton}
                   onClick={() => {
                     setOpen(false)
-                    openSettings('cot')
+                    openSettings('prompt')
                   }}
                 >
                   <IconSettingsOutline16 />

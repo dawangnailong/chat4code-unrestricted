@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>chat4code Workspace MCP</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <h1>chat4code</h1>
+      <p>Workspace MCP · <span id="extVersion">v0.4.0</span></p>
+    </header>
+    <a
+      id="openApp"
+      class="primary"
+      href="https://dawangnailong.github.io/chat4code-unrestricted/?mode=guard"
+      target="_blank"
+      rel="noopener"
+    >
+      打开聊天工作区
+    </a>
+    <a href="https://www.modelscope.cn/code/workspace" target="_blank" rel="noopener">
+      打开 ModelScope Code Workspace
+    </a>
+    <p class="hint">
+      安装并启用 <code>WMC Workspace Bridge</code>（modelscope-workspace-bridge）并保持
+      Code Workspace 标签页打开。聊天页会自动发现扩展和 MCP 服务，无需填写扩展 ID；
+      页面数据仍保存在聊天站点自己的域名下。
+    </p>
+    <details class="dev">
+      <summary>应用地址（本地开发用）</summary>
+      <label for="appUrl">聊天页面地址</label>
+      <input id="appUrl" type="url" spellcheck="false" autocomplete="off" />
+      <button id="saveAppUrl" type="button">保存地址</button>
+      <p class="hint">本地开发示例：<code>http://localhost:8090/?mode=guard</code></p>
+    </details>
+    <script src="popup.js"></script>
+  </body>
+</html>

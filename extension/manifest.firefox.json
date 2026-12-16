@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "chat4code Workspace MCP",
+  "version": "0.4.0",
+  "description": "Thin, worker-free client for the ModelScope web IDE MCP server. Calls the bridge extension directly over extension messaging.",
+  "action": {
+    "default_title": "chat4code Workspace MCP",
+    "default_popup": "src/popup.html"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "chat4code-workspace-bridge@local",
+      "strict_min_version": "128.0"
+    }
+  },
+  "permissions": [
+    "management"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://dawangnailong.github.io/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "src/content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/relay.html",
+        "src/relay.js"
+      ],
+      "matches": [
+        "https://dawangnailong.github.io/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ]
+    }
+  ]
+}

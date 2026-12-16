@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { ApiError } from '../../services/api/client.js'
-import { getBridgeTransport } from '../../services/api/bridge.js'
+import { getBridgeTransport, probeBridgeRelay } from '../../services/api/bridge.js'
 import { verifyProvider } from '../../services/api/provider.js'
 import type { ApiProvider } from '../../services/api/types.js'
 import {
@@ -62,6 +62,24 @@ export const BridgeField = () => {
   const [inlineImageCountDraft, setInlineImageCountDraft] = useState(String(inlineImageCount))
   const [testing, setTesting] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null)
+  const [detection, setDetection] = useState<'checking' | 'found' | 'missing'>('checking')
+  const [probeRound, setProbeRound] = useState(0)
+
+  useEffect(() => {
+    if (!bridgeMode) {
+      return undefined
+    }
+    let cancelled = false
+    setDetection('checking')
+    void probeBridgeRelay().then((found) => {
+      if (!cancelled) {
+        setDetection(found ? 'found' : 'missing')
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [bridgeMode, probeRound])
 
   /** 输入过程中只更新草稿，失焦或回车时夹取到 1-10 后提交 */
   const commitInlineImageCount = (raw: string) => {
@@ -104,6 +122,26 @@ export const BridgeField = () => {
 
   return (
     <div className={styles.cell}>
+      <div className={styles.label}>{t('bridgeAutoDetectLabel')}</div>
+      <div className={styles.description}>
+        {detection === 'checking'
+          ? t('bridgeAutoDetectChecking')
+          : detection === 'found'
+            ? t('bridgeAutoDetectFound')
+            : t('bridgeAutoDetectMissing')}
+      </div>
+      {detection === 'missing' ? (
+        <div className={styles.row}>
+          <Button
+            variant="outlined"
+            size="s"
+            disabled={testing}
+            onClick={() => setProbeRound((round) => round + 1)}
+          >
+            {t('bridgeAutoDetectRetry')}
+          </Button>
+        </div>
+      ) : null}
       <div className={styles.label}>{t('bridgeExtensionIdLabel')}</div>
       <div className={styles.description}>{t('bridgeExtensionIdDescription')}</div>
       <div className={styles.apiKeyInput}>

@@ -1,6 +1,8 @@
 import { useIsMobile } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
+import { MinimalComposer } from '../chatInput/MinimalComposer.js'
+import { APP_MODE } from '../../services/mode.js'
 import { MobileHeader } from './MobileHeader.js'
 import styles from './Welcome.module.css'
 
@@ -13,7 +15,7 @@ export const Welcome = () => {
       {isMobile ? <MobileHeader /> : null}
       <div className={styles.welcome}>
         <div className={styles.greeting}>{t('welcomeMessageChat250808')}</div>
-        <ChatInput sessionId={null} />
+        {APP_MODE === 'legacy' ? <ChatInput sessionId={null} /> : <MinimalComposer sessionId={null} />}
         {isMobile ? <div className={styles.caveat}>{t('contentCaveat')}</div> : null}
       </div>
     </div>

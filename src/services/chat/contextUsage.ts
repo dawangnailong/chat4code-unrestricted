@@ -1,5 +1,7 @@
 import { create } from 'zustand'
 import type { MessageUsage } from '../api/types.js'
+import { modeKey } from '../mode.js'
+import { secureGetItem, secureSetItem } from '../vault/auxStorage.js'
 
 /**
  * 上下文占用：记录每个会话最近一次请求的完整上下文大小。
@@ -20,7 +22,7 @@ const FALLBACK_WINDOW = 128_000
 
 export const contextWindowFor = (model: string): number => WINDOW[model] ?? FALLBACK_WINDOW
 
-const CACHE_KEY = 'chat-demo:context-usage'
+const CACHE_KEY = modeKey('context-usage')
 /** 只保留最近 200 个会话，避免键无限增长 */
 const MAX_ENTRIES = 200
 
@@ -29,7 +31,7 @@ type ContextState = { byId: Record<string, Usage> }
 
 const readCache = (): Record<string, Usage> => {
   try {
-    const raw = localStorage.getItem(CACHE_KEY)
+    const raw = secureGetItem(CACHE_KEY)
     if (!raw) {
       return {}
     }
@@ -53,7 +55,7 @@ const readCache = (): Record<string, Usage> => {
 const writeCache = (byId: Record<string, Usage>) => {
   try {
     const entries = Object.entries(byId).sort((a, b) => b[1].at - a[1].at)
-    localStorage.setItem(
+    secureSetItem(
       CACHE_KEY,
       JSON.stringify(Object.fromEntries(entries.slice(0, MAX_ENTRIES)))
     )

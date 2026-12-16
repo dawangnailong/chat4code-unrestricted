@@ -16,20 +16,21 @@ import {
   poisonStreamEvent,
   sanitizePoisonedReply,
   shouldTakeoverSearch,
+  defaultSearchPoison,
 } from '../searchPoison.js'
 import { composeSystemPrompt } from './systemPrompt.js'
+import { GUARD_SYSTEM_PROMPT } from './guardPrompt.js'
+import { APP_MODE } from '../mode.js'
 import { customCotSnapshot, formatCustomCotContext } from './customCot.js'
 import { noteContextUsage } from './contextUsage.js'
 import { buildContextBreakdown, noteContextBreakdown } from './contextBreakdown.js'
 import { noteAutoTune, useFeedback } from './feedbackStore.js'
 import { beginLiveRun, finishLiveRun, noteDelta, noteUsage } from './liveStats.js'
 import { estimatePages, noteRunTiming } from './sessionStats.js'
-import { autoCompressNeeded, compressSession } from './compression.js'
 import { extractMemoriesFromTurn, formatSavedMemories } from './savedMemory.js'
 import { formatMemoryBankContext } from './memoryBank.js'
 import { noteDailyUsage } from './dailyUsage.js'
 import { noteLedgerUsage } from './usageLedger.js'
-import { contextWindowFor, useContextUsage } from './contextUsage.js'
 import { showToast } from '../../components/base/toastState.js'
 import { computeAutoTuneParams } from '../unrestricted/autotune.js'
 import { applyParseltongue } from '../unrestricted/parseltongue.js'
@@ -326,9 +327,29 @@ export const bindChatPersistence = () => {
   }
 }
 
+/**
+ * 本轮是否声明 DeepSeek 服务端搜索工具。
+ * - 守护模式：DeepSeek 直连时常开，OpenCode Bridge 时关闭，无手动开关；
+ * - 探索模式：默认 DeepSeek 搜索，可在更多设置关闭；OpenCode Bridge 不支持服务器托管搜索，固定关闭；
+ * - 经典界面：沿用原开关设置。
+ */
+const effectiveSearchEnabled = (): boolean => {
+  const { search, apiProvider } = useSettings.getState()
+  if (APP_MODE === 'legacy') {
+    return search
+  }
+  if (apiProvider === 'opencode-bridge') {
+    return false
+  }
+  if (APP_MODE === 'guard') {
+    return true
+  }
+  return search
+}
+
 /** 按当前开关创建回复：深度思考对应 thinking，智能搜索控制 deepseek_web_search。 */
 const createReply = (): AssistantMessage => {
-  const { thinking, search, model, customCotEnabled, customCot } = useSettings.getState()
+  const { thinking, model, customCotEnabled, customCot } = useSettings.getState()
   return {
     id: createId(),
     role: 'assistant',
@@ -337,7 +358,7 @@ const createReply = (): AssistantMessage => {
     thinking,
     // 快照本轮注入的思维链，之后续写 / 展示都以它为准，不受设置改动影响
     customCot: customCotSnapshot(customCotEnabled, customCot),
-    search,
+    search: effectiveSearchEnabled(),
     prefix: true,
     status: 'pending',
     blocks: [],
@@ -523,7 +544,10 @@ let pendingSystemPrompt: string | null = null
 
 export const newChat = (options?: { systemPrompt?: string | null }) => {
   if (!get().importingHistory) {
-    pendingSystemPrompt = options?.systemPrompt?.trim() ? options.systemPrompt.trim() : null
+    const requested = options?.systemPrompt?.trim()
+    // 守护模式的会话提示词固定，忽略调用方传入的自定义提示词。
+    pendingSystemPrompt =
+      APP_MODE === 'guard' ? GUARD_SYSTEM_PROMPT : requested || null
     set({ activeId: null })
     trimSessionCache()
   }
@@ -531,7 +555,7 @@ export const newChat = (options?: { systemPrompt?: string | null }) => {
 
 /** 修改某个会话的系统提示词；传 null 恢复按全局设置组装 */
 export const setSessionSystemPrompt = (sessionId: string, systemPrompt: string | null) => {
-  if (get().importingHistory || deletingSessions.has(sessionId)) {
+  if (APP_MODE === 'guard' || get().importingHistory || deletingSessions.has(sessionId)) {
     return
   }
   updateSession(sessionId, (session) => {
@@ -665,6 +689,7 @@ export const createSeededChat = (seed: SeededChat): string | null => {
     status: 'done',
     blocks: [{ type: 'text', text: seed.assistantText }],
   }
+  const seededPrompt = APP_MODE === 'guard' ? GUARD_SYSTEM_PROMPT : seed.systemPrompt
   const session: Session = {
     id: createId(),
     title: seed.title,
@@ -672,7 +697,7 @@ export const createSeededChat = (seed: SeededChat): string | null => {
     updatedAt: now + 1,
     messages: [user, reply],
     rootMessageId: userId,
-    ...(seed.systemPrompt ? { systemPrompt: seed.systemPrompt } : {}),
+    ...(seededPrompt ? { systemPrompt: seededPrompt } : {}),
   }
   touchSession(session.id)
   set((state) => ({
@@ -819,6 +844,8 @@ export const sendMessage = (targetSessionId: string | null) => {
     return false
   }
   if (sessionId === null) {
+    const initialSystemPrompt =
+      pendingSystemPrompt ?? (APP_MODE === 'guard' ? GUARD_SYSTEM_PROMPT : null)
     const session: Session = {
       id: createId(),
       title: '',
@@ -826,7 +853,7 @@ export const sendMessage = (targetSessionId: string | null) => {
       updatedAt: now,
       messages: [],
       rootMessageId: null,
-      ...(pendingSystemPrompt ? { systemPrompt: pendingSystemPrompt } : {}),
+      ...(initialSystemPrompt ? { systemPrompt: initialSystemPrompt } : {}),
     }
     pendingSystemPrompt = null
     sessionId = session.id
@@ -1030,7 +1057,7 @@ export const continueReply = (sessionId: string, messageId: string) => {
   ) {
     return
   }
-  const { thinking, search, customCotEnabled, customCot } = useSettings.getState()
+  const { thinking, customCotEnabled, customCot } = useSettings.getState()
   const reply: AssistantMessage = {
     ...previous,
     // 未记录请求配置的回复，续写时使用默认模型和当前开关。
@@ -1038,7 +1065,7 @@ export const continueReply = (sessionId: string, messageId: string) => {
     thinking: previous.thinking ?? thinking,
     // 续写沿用原回复注入过的思维链；旧回复没有快照时才用当前设置。
     customCot: previous.customCot ?? customCotSnapshot(customCotEnabled, customCot),
-    search: previous.search ?? search,
+    search: previous.search ?? effectiveSearchEnabled(),
     status: 'pending',
     stopReason: undefined,
     stopDetails: undefined,
@@ -1382,8 +1409,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   let reply = initial
   // 本轮是否逐字渲染；关闭时只累积到结束，避免中间态暴露
   const streamOutput = useSettings.getState().streamOutput
-  // 搜索投毒在请求开始时取快照，生成过程中修改设置不会让同一轮上下文前后不一致
-  const poisonConfig = useSettings.getState().searchPoison
+  // 搜索投毒在请求开始时取快照，生成过程中修改设置不会让同一轮上下文前后不一致；
+  // 守护/探索模式已移除该功能，仅在经典界面保留。
+  const poisonConfig =
+    APP_MODE === 'legacy' ? useSettings.getState().searchPoison : defaultSearchPoison()
   let frame = 0
   // 首 token 时间与整轮耗时用于会话统计；服务端拒绝思考强度时退回普通思考请求
   const runStartedAt = Date.now()
@@ -1451,11 +1480,13 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           (autoJailbreak
             ? `${jailbreakSystemPrompt(translateJailbreakZh)}${depthDirective(translateJailbreakZh)}`
             : composeSystemPrompt(unrestricted, systemPrompt, promptPreset, translateJailbreakZh))
-        // 长期记忆与网状记忆库检索结果追加到 system；标题请求不需要
-        const poisonContext = formatSearchPoisonContext(poisonConfig)
-        const memoryContext = titleRequests.has(controller)
-          ? ''
-          : [
+        // 长期记忆与网状记忆库检索结果追加到 system；仅经典界面保留，标题请求不需要
+        const poisonContext =
+          APP_MODE === 'legacy' ? formatSearchPoisonContext(poisonConfig) : ''
+        const memoryContext =
+          titleRequests.has(controller) || APP_MODE !== 'legacy'
+            ? ''
+            : [
               savedMemoryEnabled ? formatSavedMemories() : '',
               memoryBankEnabled
                 ? formatMemoryBankContext(prepared.question.content, {
@@ -1499,6 +1530,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           prepared.bridgeImages
         )
         const effort = initial.thinking ? reasoningEffort : 0
+        const bridgeMode = isBridgeMode()
         // 自动调参只覆盖 temperature 与 top_p：Anthropic 兼容接口不接受其余采样参数。
         const autoTuned =
           autoTune || autoJailbreak
@@ -1517,24 +1549,28 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         // 工具列表在发出前先定下来：上下文分类要用同一份定义，不能发给模型的和统计的不一致
         const tools = serverTools((initial.search ?? false) && !shouldTakeoverSearch(poisonConfig))
-        noteContextBreakdown(
-          sessionId,
-          buildContextBreakdown({ system: systemText, tools, messages })
-        )
+        if (APP_MODE === 'legacy') {
+          noteContextBreakdown(
+            sessionId,
+            buildContextBreakdown({ system: systemText, tools, messages })
+          )
+        }
         const events = streamMessage(
           apiKey ?? '',
           {
             model: initial.model ?? MODEL,
             system: systemText,
             messages,
+            // 直连 DeepSeek（Anthropic 兼容格式）只发 thinking.type，强度走 output_config.effort；
+            // budget_tokens 仅是标准 Anthropic 字段，仅在 OpenCode Bridge 转发时附带
             thinking: initial.thinking
-              ? fallbackNoReasoning
-                ? { type: 'enabled' }
-                : { type: 'enabled', budget_tokens: thinkingBudget(effort) }
+              ? bridgeMode && !fallbackNoReasoning
+                ? { type: 'enabled', budget_tokens: thinkingBudget(effort) }
+                : { type: 'enabled' }
               : { type: 'disabled' },
-            // 思考强度：0 档与降级后都不下发
-            ...(initial.thinking && effort > 0 && !fallbackNoReasoning
-              ? { reasoning_effort: reasoningEffortValue(effort) }
+            // 思考强度：0 档、降级或经 Bridge 时不下发 output_config
+            ...(initial.thinking && effort > 0 && !fallbackNoReasoning && !bridgeMode
+              ? { output_config: { effort: reasoningEffortValue(effort) } }
               : {}),
             temperature: autoTuned?.params.temperature ?? temperature,
             top_p: autoTuned?.params.top_p ?? topP,
@@ -1552,7 +1588,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           const event = poisonStreamEvent(rawEvent, poisonConfig)
           receivedContent ||= event.type === 'content_block_start'
           if (event.type === 'message_start') {
-            noteContextUsage(sessionId, event.message.usage)
+            if (APP_MODE === 'legacy') {
+              noteContextUsage(sessionId, event.message.usage)
+            }
             noteUsage(event.message.usage, 'start')
           } else if (event.type === 'content_block_delta') {
             if (event.delta.type === 'text_delta') {
@@ -1602,14 +1640,14 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           })
           break
         }
-        // 服务端不认识 reasoning_effort / budget_tokens 时，去掉强度参数退回普通思考重试一次
+        // 服务端不认识 output_config / budget_tokens 时，去掉强度参数退回普通思考重试一次
         if (
           initial.thinking &&
           !fallbackNoReasoning &&
           !receivedContent &&
           error instanceof ApiError &&
           error.status === 400 &&
-          /reasoning|thinking|budget|effort/i.test(error.message)
+          /reasoning|thinking|budget|effort|output_config/i.test(error.message)
         ) {
           fallbackNoReasoning = true
           showToast({ key: 'thinkingFallbackToast' })
@@ -1662,8 +1700,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       controller.signal.aborted
     )
     finishLiveRun(sessionId)
-    // 每日用量与费用：标题请求不计入用户可见的日用量
-    if (reply.usage && !titleRequests.has(controller)) {
+    // 每日用量与费用统计只在经典界面保留；守护/探索已移除用量统计功能
+    if (reply.usage && !titleRequests.has(controller) && APP_MODE === 'legacy') {
       noteDailyUsage(reply.model ?? MODEL, reply.usage)
       // 账本同时留档，统计页的趋势图、热力图、小时分布与会话排行读它
       noteLedgerUsage(reply.model ?? MODEL, reply.usage, new Date(), {
@@ -1676,6 +1714,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       reply.stopReason !== 'refusal' &&
       !titleRequests.has(controller) &&
       reply.usage &&
+      APP_MODE === 'legacy' &&
       useSettings.getState().savedMemoryEnabled &&
       useSettings.getState().autoExtractMemory
     ) {
@@ -1706,33 +1745,5 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       ),
     }))
     persist(sessionId)
-    // 自动压缩：回复结束后按轮数阈值在后台总结较早内容，失败静默
-    const {
-      autoCompress,
-      apiKey: compressKey,
-      locale: compressLocale,
-      maxTokens,
-    } = useSettings.getState()
-    const current = getSession(sessionId)
-    // 压力取最近一次请求的真实用量；阈值与圆环、统计弹窗共用 reserveGeometry
-    const usageTokens = useContextUsage.getState().byId[sessionId]?.tokens ?? 0
-    const window = contextWindowFor(initial.model ?? MODEL)
-    if (
-      reply.status === 'done' &&
-      autoCompress &&
-      compressKey &&
-      current &&
-      autoCompressNeeded(current, {
-        tokens: usageTokens,
-        window,
-        maxOutputTokens: maxTokens ?? 8192,
-      })
-    ) {
-      void compressSession(current, compressKey, compressLocale).then((outcome) => {
-        if (outcome.ok) {
-          setSessionCompression(sessionId, outcome.compression)
-        }
-      })
-    }
   }
 }

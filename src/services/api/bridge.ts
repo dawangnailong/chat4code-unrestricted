@@ -5,7 +5,7 @@ import type {
   OpenCodeBridgeError,
 } from '../../vendor/opencode-bridge/opencode-bridge.js'
 import { ApiError, type ApiErrorKind } from './client.js'
-import { parseModels, writeCachedModels, type ModelOption } from './models.js'
+import { parseModels, readCachedModels, writeCachedModels, type ModelOption } from './models.js'
 import { readMessageEvent } from './parseEvent.js'
 import type {
   AssistantBlockParam,
@@ -17,13 +17,20 @@ import type {
 /**
  * OpenCode Bridge 传输层：把应用现有的 Anthropic Messages 请求体转成
  * bridge 能接受的形状，交给扩展后台发出。页面侧会自动协商传输方式：
- * Chrome 走 direct port，Safari 走 content-script relay（window.postMessage）；
- * 请求最终由扩展 service worker / offscreen document 发出。
+ * 填了扩展 ID 时 Chrome 先试 direct port，失败再退回 content-script relay；
+ * 留空时直接通过 content-script relay 自动发现扩展（window.postMessage），
+ * 不需要用户填写扩展 ID。请求最终由扩展 service worker / offscreen document 发出。
  * API Key 由扩展自行保存并注入，这里不接触 Key。
  */
 
 /** bridge 校验要求 max_tokens 必填；设置里没填时使用该默认值 */
 export const BRIDGE_MAX_TOKENS_DEFAULT = 8192
+
+/** 自动发现时传给 SDK 的占位扩展 ID（relay 模式不使用它，SDK 只要求非空） */
+const AUTO_RELAY_ID = 'relay'
+/** 与 opencode-bridge content/relay.js 约定的探测信封 */
+const RELAY_MARKER = '__opencodeBridge'
+const RELAY_VERSION = 1
 
 const SESSION_ID_MAX = 128
 const ERROR_MESSAGE_MAX = 300
@@ -31,6 +38,22 @@ const ERROR_MESSAGE_MAX = 300
 const MODEL_MAP: Record<string, string> = {
   'deepseek-flash': 'deepseek-v4.1-flash',
   'deepseek-v4-pro': 'deepseek-v4-pro',
+}
+
+/**
+ * OpenCode 侧没有和 DeepSeek 完全同名的模型：deepseek-flash 先按已拉取的模型目录
+ * 智能匹配包含 deepseek + flash 的 id，没有缓存时用已知稳定的 v4.1-flash。
+ */
+const resolveBridgeModel = (model: string): string => {
+  const isDefaultFlash = model === 'deepseek-flash' || model === 'deepseek-v4.1-flash'
+  if (!isDefaultFlash) {
+    return MODEL_MAP[model] ?? model
+  }
+  const cached = readCachedModels('opencode-bridge') ?? []
+  const matched = cached.find(
+    (item) => /deepseek/i.test(item.id) && /flash/i.test(item.id)
+  )
+  return matched?.id ?? MODEL_MAP['deepseek-flash'] ?? model
 }
 
 type BridgeModule = typeof import('../../vendor/opencode-bridge/opencode-bridge.js')
@@ -53,17 +76,72 @@ export const sanitizeBridgeSessionId = (raw: string): string => {
   return prefixed.slice(0, SESSION_ID_MAX)
 }
 
-/** 连接扩展；扩展 ID 变化时重建连接并丢弃旧会话 */
+/**
+ * 探测 content-script relay 是否在当前页面运行，不需要扩展 ID。
+ * 只确认扩展已注入本页；Origin 白名单和 Key 仍由扩展后台校验。
+ */
+export const probeBridgeRelay = (timeoutMs = 800): Promise<boolean> => {
+  if (typeof window === 'undefined') {
+    return Promise.resolve(false)
+  }
+  return new Promise((resolve) => {
+    const nonce = `probe_${Math.random().toString(36).slice(2)}`
+    const origin = location.origin
+    let timer = 0
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) {
+        return
+      }
+      settled = true
+      window.clearTimeout(timer)
+      window.removeEventListener('message', listener)
+      resolve(ok)
+    }
+    const listener = (event: MessageEvent) => {
+      if (event.source !== window || (origin && event.origin !== origin)) {
+        return
+      }
+      const data = event.data as {
+        [RELAY_MARKER]?: unknown
+        source?: unknown
+        kind?: unknown
+        nonce?: unknown
+      } | null
+      if (
+        data &&
+        typeof data === 'object' &&
+        data[RELAY_MARKER] === RELAY_VERSION &&
+        data.source === 'relay' &&
+        data.kind === 'probe-ack' &&
+        data.nonce === nonce
+      ) {
+        finish(true)
+      }
+    }
+    window.addEventListener('message', listener)
+    timer = window.setTimeout(() => finish(false), timeoutMs)
+    try {
+      window.postMessage(
+        { [RELAY_MARKER]: RELAY_VERSION, source: 'page', kind: 'probe', nonce },
+        origin || '*'
+      )
+    } catch {
+      finish(false)
+    }
+  })
+}
+
+/** 连接扩展；留空时自动通过 content-script relay 发现；扩展 ID 变化时重建连接并丢弃旧会话 */
 export const connectBridge = async (extensionId: string): Promise<OpenCodeBridge> => {
   const id = extensionId.trim()
-  if (!id) {
-    throw new ApiError('network', { key: 'bridgeExtensionIdMissing' })
-  }
   if (bridge && bridgeExtensionId === id) {
     return bridge
   }
   const mod = await loadBridgeModule()
-  const next = new mod.OpenCodeBridge({ extensionId: id })
+  const next = id
+    ? new mod.OpenCodeBridge({ extensionId: id })
+    : new mod.OpenCodeBridge({ extensionId: AUTO_RELAY_ID, transport: 'relay' })
   try {
     await next.connect()
   } catch (error) {
@@ -218,7 +296,7 @@ export const toBridgeBody = (
   maxTokensSetting: number | null
 ): BridgeBody => {
   const result: BridgeBody = {
-    model: MODEL_MAP[body.model] ?? body.model,
+    model: resolveBridgeModel(body.model),
     max_tokens: body.max_tokens ?? maxTokensSetting ?? BRIDGE_MAX_TOKENS_DEFAULT,
     messages: toBridgeMessages(body.messages),
   }
@@ -239,8 +317,8 @@ export const toBridgeBody = (
   if (body.top_p !== undefined) {
     result.top_p = body.top_p
   }
-  // 丢弃 safety_check / title / reasoning_effort / deepseek_* 工具：
-  // 它们不在 OpenCode 的 Anthropic 兼容层里。
+  // 丢弃 safety_check / title / output_config / deepseek_* 工具：
+  // 它们不在 OpenCode 的 Anthropic 兼容层里（Bridge 只保留标准 Anthropic thinking/budget_tokens）。
   return result
 }
 

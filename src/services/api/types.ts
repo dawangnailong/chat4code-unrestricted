@@ -13,7 +13,7 @@ export type ChatModel = string
 /** 推理通道：浏览器直连 DeepSeek，或经 OpenCode Bridge 扩展转发到 OpenCode Console / Go */
 export type ApiProvider = 'deepseek' | 'opencode-bridge'
 
-/** 思考强度；Anthropic 协议用 budget_tokens，OpenAI 兼容协议用 reasoning_effort，这里同时下发 */
+/** 思考强度；直连 DeepSeek 的 Anthropic 兼容接口用 output_config.effort 下发 */
 export type ReasoningEffort = 'low' | 'medium' | 'high' | 'max'
 
 // ---------- 响应：内容块 ----------
@@ -200,9 +200,13 @@ export type CreateMessageRequest = {
   model: ChatModel
   system: string
   messages: MessageParam[]
+  /**
+   * Anthropic 思考开关。直连 DeepSeek 只发 type（官方文档未定义 budget_tokens）；
+   * budget_tokens 仅在经 OpenCode Bridge 的 Anthropic 兼容转发时附带。
+   */
   thinking: { type: 'enabled' | 'disabled'; budget_tokens?: number }
-  /** 思考强度；关闭思考或服务端不支持时不下发 */
-  reasoning_effort?: ReasoningEffort
+  /** 直连 DeepSeek 的思考强度（Anthropic 格式 output_config.effort）；关闭思考或降级重试时不下发 */
+  output_config?: { effort: ReasoningEffort }
   /** 采样温度 0–2；思考模式下服务端固定按 1 处理 */
   temperature?: number
   /** 核采样阈值 0–1 */

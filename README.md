@@ -90,15 +90,34 @@ OpenCode Bridge 已经让浏览器接入 OpenCode Console/Go 推理，聊天可�
 
 参考：[opencode-bridge](https://github.com/dawangnailong/opencode-bridge)、[OpenCode 文档](https://opencode.ai/docs/console/go)、[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（agent harness 的参照；本项目尚未实现同等能力）。
 
+当前原型：`extension/` 是纯插件、无 service worker 的 Workspace MCP 客户端。v0.4.0 起弹窗直接打开**普通站点**上的 chat4code（数据留在聊天域名自己的存储，不再有扩展页顶部栏或两份数据）；页面 `<meta name="chat4code-app">` 标记被 content script 发现后自动注入隐藏的扩展同源中继 iframe。中继用 `management` 权限按名称自动发现 `modelscope-workspace-bridge`（WMC Workspace Bridge）并 ping，无需手填 MCP 扩展 ID；页面仍只通过 postMessage 与中继通信，由中继以扩展身份调用 ModelScope Code Workspace 的 Web IDE MCP（读写文件、搜索、应用补丁、执行终端命令）。旧扩展页 `src/app.html` 仅作诊断/兼容保留。`npm run build:extension` 后按 `extension/README.md` 加载；聊天里的工具循环尚未接入。
+
+## 模式与数据隔离
+
+- 守护 / 探索：两套 localStorage 键（`chat-demo:guard:*` / `chat-demo:explore:*`）和两个 IndexedDB（`chat-demo-guard` / `chat-demo-explore`）。聊天列表、附件、记忆、用量账本都按模式分开。
+- 探索模式由 **Vault** 保护：PBKDF2-SHA-256（60 万次）派生 KEK 包裹随机 AES-256-GCM DEK；设置、会话、附件、长期记忆、网状记忆、上下文占用、用量账本都用 DEK 加密。解锁后才解密设置并动态加载聊天模块；空闲 15 分钟自动锁定；抹除 = 丢弃包裹后的 DEK，可密码学擦除。解锁页提供 6 词 diceware 生成与词表补全。
+- API Key、推理通道、OpenCode Bridge 扩展 ID 也按模式保存，互不覆盖。守护/探索启动与打开设置时都会自动检查 OpenCode Bridge（探测 content-script 中继并拉取模型目录）：可用时按 `openCodeBridgeEnabled`（默认开）拨到 `opencode-bridge`，设置页显示与搜索/定位一致的开关，可确认启用或关闭并持久保存；未发现/连接失败回退 DeepSeek API，未就绪时显示“重新检查”。模型与推理页不再暴露，默认模型 `deepseek-flash`，OpenCode 侧优先匹配模型目录中同时含 deepseek 与 flash 的 id。
+- 定位开关：`locationEnabled` 默认开启；守护固定开启，探索可在“更多设置”关闭（与搜索策略相同的 SettingCell+Switch 样式）。开启且没有手动位置时，`latest_reminder` 用系统时区城市名作为位置；关闭则省略位置字段；经典界面保持原手工位置行为。
+- 守护/探索共用同一个最小设置面板：OpenCode Bridge 自动检查、DeepSeek API Key 输入、沙盒环境连接状态。守护没有“更多设置”；语言与主题跟随系统；安全审核每轮请求与输出都生效，不通过时按协议替换为模板答复；“不替换默认答案”固定关闭。DeepSeek 直连时服务端搜索常开，OpenCode 时关闭，无手动开关。API Key 的跳转授权/扫码登录（仿 deepseek-harness）尚未实现，目前仍是手动录入。
+- 探索模式复用上述设置，并额外有“更多设置”，只包含两项开关：定位（默认开启，跟随系统时区估算城市；可关闭；守护固定开启且无设置）与搜索策略（两边默认 DeepSeek 源使用 DeepSeek 搜索 API；OpenCode Bridge 无法使用服务器托管搜索固定关闭；探索模式可手动关闭 DeepSeek 搜索）。提示词/越狱等不再有独立设置页，自用 Policy 仍作为探索默认系统提示词静默生效。
+- 思考默认开启：守护/探索默认标准档（level 2），不再像之前那样完全关闭；经典界面仍沿用原滑轨。直连 DeepSeek 的 Anthropic 兼容接口按官方现行文档发送 `thinking: {type}` + `output_config.effort`（不再发送文档未定义的 `budget_tokens`/`reasoning_effort`；2 档 `medium` 由官方映射为 `high`）；经 OpenCode Bridge 时仍附带 Anthropic 标准的 `thinking.budget_tokens`，Bridge 不透传 `output_config`。服务端返回 400 不认识强度字段时自动降级重试。Agent loop 尚未接入，接入时每次模型调用（含工具规划）都会复用同一套 thinking 参数。
+- 守护模式后续还要接入 Agent，不会完全收敛成 chat-demo 的两栏；沙盒状态自动探测已改为普通页面 + 标记自动发现：content script 在 GitHub Pages / localhost 页面发现 `<meta name="chat4code-app" content="1">` 标记后注入隐藏的扩展同源中继 iframe（`web_accessible_resources`），应用通过 postMessage 向中继握手；中继用 `management` 权限列出已启用扩展、按名称发现 `WMC Workspace Bridge` 并 ping 验证，Firefox 另用固定 ID `wmc-workspace-bridge@local` 兜底；状态分为已连接 / 未发现 WMC Workspace Bridge 扩展 / 未检测到 chat4code 扩展 / 未连接。扩展弹窗“打开聊天工作区”打开普通站点 URL（默认 GitHub Pages；本地开发在弹窗折叠项改 `http://localhost:8090/?mode=guard`）；旧扩展页 iframe 通道保留作诊断，正常使用不经过它。workspace-bridge 仍只接受扩展源发送者，content script 不能直接调用，因此由扩展中继 iframe 转发。
+- 探索模式默认开启「自用 Policy 提示词」，新会话默认使用自用 Policy 系统提示词；上游默认注入已改写：探索为 chat4code 探索身份 + Policy，守护为防御性提示词，经典界面保留上游默认。旧探索 Vault 解锁时会迁移默认值。探索静默开启“不替换为默认答案”和“关闭安全审核”，不暴露该页；“拒绝后自动越狱重试”仅经典界面保留。
+- 已移除/隐藏：跨会话记忆与网状记忆库（功能不再注入）、用量统计（入口与记录不再写入）、搜索投毒、附件投毒、工作区、自动压缩（含设置与后台触发）、模型与推理设置页、聊天记录导入导出（守护/探索不显示）、探索的通用/数据/提示词/关于设置页。
+- 附件限制沿用 `deepseek-ai/chat-demo` 的硬编码规则（单文件 64/32 MB、单会话 50 个、扩展名白名单），不再提供设置页；桥接内联图片固定默认 4 张。
+- 侧栏顶部有模式标签菜单：直接切换守护 / 探索、在探索模式下锁定 Vault、返回模式选择页；解锁页的“返回模式选择”位于卡片上方。侧栏底部与 `deepseek-ai/chat-demo` 一致只保留“设置”，探索/守护不再显示实验台入口。
+- 探索模式在 GUI 调好设置后，可在浏览器控制台执行 `copy(window.__chat4codeExportSettingsJson())`（Chrome）或 `window.__chat4codeExportSettingsJson()` 导出不含 API Key 的当前配置 JSON；`window.__chat4codeExportSettings()` 返回对象。默认配置只需要探索这一份。
+- 经典界面 `?legacy=1` 沿用原来的 `chat-demo` 数据；旧配置和旧聊天都在那里。
+
 ## 快速开始
 
-1. **在线版（推荐）**：打开 <https://dawangnailong.github.io/chat4code-unrestricted/>，在 设置 → 数据管理 填 DeepSeek API Key。key 只留在浏览器，本前端不经过第三方中转。
+1. **在线版（推荐）**：打开 <https://dawangnailong.github.io/chat4code-unrestricted/>，先选「守护」或「探索」。两种模式有独立的设置与聊天数据；守护模式点左下角「设置」填 DeepSeek API Key，探索模式解锁后在 设置 里填（key 只留在浏览器，本前端不经过第三方中转）。守护与探索设置面板都只有 OpenCode Bridge 自动检查、API Key 与沙盒连接状态；探索展开“更多设置”后额外有定位与搜索策略。探索模式首次进入会创建强密码 Vault，数据加密保存、可抹除，忘记密码无法找回。完整旧界面在 `?legacy=1`。
 2. **可选：OpenCode Go**：
    - 安装 opencode-bridge 扩展（Chrome 开发者模式加载已解压的扩展；Safari 16.4+ 用 `xcrun safari-web-extension-converter` 转换并启用；Firefox 需 121+）。
    - 在扩展选项页把当前页面 Origin 加入 Allowed origins，User-Agent 设为 `chat4code-unrestricted/1.0.0`，选择 Console 或 Go 的 Base URL，并把 OpenCode API Key 保存在扩展里（不要填到应用里）。
-   - 在 设置 → 数据管理 → 推理通道 选 OpenCode Bridge，填扩展 ID（Chrome 在 `chrome://extensions` 复制，Safari 填 bundle identifier），点“测试连接”。
+   - 推理通道选择与 Bridge 配置页不暴露；应用启动与打开设置时会自动检查 OpenCode Bridge，检测到并可用就自动切换到它的推理服务（扩展 ID 可留空，走 content-script 中继），否则回退 DeepSeek API。
    - Safari 还需在 设置 → 扩展 → OpenCode Bridge → 网站访问 中允许本站并刷新；`file://` 会被扩展拒绝，请用 http(s) 地址。
-3. Bridge 模式暂不支持文档附件、语音识别/朗读、服务端联网搜索与实验台；图片以 base64 内联，每次请求只内联最近 1–10 张（需扩展 v0.2.0+）。
+3. Bridge 模式暂不支持文档附件、语音识别/朗读、服务端联网搜索与实验台；图片以 base64 内联，默认只内联最近 4 张（需扩展 v0.2.0+）。
 4. **本地构建（可选）**：`pnpm install` → `pnpm dev`（http://localhost:8090）→ `pnpm build`（输出 `dist/`）。Windows 可双击 `启动chat-web前端.bat`。
 5. Android APK 见 `android/README.md`。
 
@@ -106,7 +125,7 @@ OpenCode Bridge 已经让浏览器接入 OpenCode Console/Go 推理，聊天可�
 
 - 这是客户端：服务端的安全审核、模型对齐与撤回无法被客户端取消；`unrestricted` 是请求可配置，不是服务端无限制。
 - Bridge 模式只发标准 Anthropic Messages，DeepSeek 专属字段会被剥离；文档附件、语音、服务端搜索与实验台在该模式不可用。
-- Agent 能力尚未实现；文中标注“规划中”的内容不是现有功能。
+- Agent 能力尚未实现；文中标注“规划中”的内容不是现有功能。Web IDE MCP 通路已能通过普通页面标记自动发现 + 中继 iframe（以及旧扩展页/`?embed=1` 测试页）验证，但聊天工具循环还未接入；需要安装并启用 `modelscope-workspace-bridge`，并保持 ModelScope Code Workspace 标签页打开。
 - Go 的价格、额度与执行力度可能随时变化；共号违反条款，本文不提供做法。
 - 本项目不是 DeepSeek 官方项目，与 OpenCode 无隶属关系；使用前自行确认所接服务的条款与费用。
 

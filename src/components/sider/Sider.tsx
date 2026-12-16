@@ -17,7 +17,9 @@ import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { closeLab, openLab, useLab } from '../../services/lab/labStore.js'
+import { APP_MODE } from '../../services/mode.js'
 import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
+import { ModeMenu } from './ModeMenu.js'
 import { SessionItem } from './SessionItem.js'
 import styles from './Sider.module.css'
 
@@ -59,7 +61,10 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   return (
     <div className={clsx(styles.sider, mobile && styles.mobile)}>
       <div className={styles.top}>
-        <div className={styles.appName}>{t('appName')}</div>
+        <div className={styles.topLeft}>
+          <div className={styles.appName}>{t('appName')}</div>
+          <ModeMenu />
+        </div>
         <IconButton
           size="m"
           icon={<IconPanelLeftOutline16 />}
@@ -100,16 +105,18 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         </div>
       </div>
       <div className={styles.bottom}>
-        <button
-          type="button"
-          className={clsx(styles.settings, labOpen && styles.settingsActive)}
-          onClick={() => (labOpen ? closeLab() : openLab())}
-        >
-          <span className={styles.settingsIcon}>
-            <IconThinkOutline16 />
-          </span>
-          <span className={styles.settingsLabel}>{t('labEntry')}</span>
-        </button>
+        {APP_MODE === 'legacy' ? (
+          <button
+            type="button"
+            className={clsx(styles.settings, labOpen && styles.settingsActive)}
+            onClick={() => (labOpen ? closeLab() : openLab())}
+          >
+            <span className={styles.settingsIcon}>
+              <IconThinkOutline16 />
+            </span>
+            <span className={styles.settingsLabel}>{t('labEntry')}</span>
+          </button>
+        ) : null}
         <button type="button" className={styles.settings} onClick={() => openSettings('general')}>
           <span className={styles.settingsIcon}>
             <IconSettingsOutline16 />

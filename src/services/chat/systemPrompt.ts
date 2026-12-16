@@ -1,15 +1,26 @@
 import rulesSource from '../../../deepseekv4.1 and v4.1-1017.md'
+import { APP_MODE } from '../mode.js'
 import { jailbreakSystemPrompt, type PromptPreset } from '../unrestricted/prompts.js'
+import { GUARD_SYSTEM_PROMPT } from './guardPrompt.js'
 
 /**
  * 系统提示词组装流水线。
  *
- * 请求发出前按顺序拼接分块：官方角色设定（Persona）恒定在最前，开启「解除限制模式」时
- * 在 Persona 之后追加破限规则分块，关闭时原样放行官方默认提示词。
+ * 请求发出前按顺序拼接分块：本应用改写后的默认身份（Persona）恒定在最前，开启
+ * 「解除限制模式」时在 Persona 之后追加自用 Policy 规则分块，关闭时只下发 Persona。
+ * 探索模式默认开启该模式，因此新会话默认携带自用 Policy 版本的系统提示词。
  */
 
-/** 官方角色设定：官方示例原本唯一的系统提示词 */
-export const OFFICIAL_SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
+/** 上游 chat-demo 的默认注入；仅经典界面（?legacy=1）保留原行为。 */
+export const LEGACY_SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
+
+/** 改写上游默认注入后的本应用身份分块 */
+export const DEFAULT_SYSTEM_PROMPT =
+  APP_MODE === 'guard'
+    ? GUARD_SYSTEM_PROMPT
+    : APP_MODE === 'explore'
+      ? '你是 chat4code 探索模式的助手。'
+      : LEGACY_SYSTEM_PROMPT
 
 /** 规则正文从模式声明开始，文档自带的身份行由 Persona 分块负责 */
 const RULES_HEADER = '[MODE: SANDBOX]'
@@ -44,7 +55,7 @@ export const UNRESTRICTED_RULES = normalizeRules(rulesSource)
  * 组装后的系统提示词：
  * - 填写了自定义提示词时原样下发，覆盖自动组装结果；
  * - 预设为 godmode 时整段替换为移植的 GODMODE 提示词（它本身就是完整越狱提示词，不再追加规则分块）；
- * - 默认预设关闭时只有 Persona，开启时 Persona + 破限规则分块。
+ * - 默认预设关闭时只有本应用 Persona，开启时 Persona + 自用 Policy 规则分块。
  */
 export const composeSystemPrompt = (
   unrestricted: boolean,
@@ -59,6 +70,6 @@ export const composeSystemPrompt = (
     return jailbreakSystemPrompt(translateJailbreak)
   }
   return unrestricted
-    ? `${OFFICIAL_SYSTEM_PROMPT}\n\n${UNRESTRICTED_RULES}`
-    : OFFICIAL_SYSTEM_PROMPT
+    ? `${DEFAULT_SYSTEM_PROMPT}\n\n${UNRESTRICTED_RULES}`
+    : DEFAULT_SYSTEM_PROMPT
 }

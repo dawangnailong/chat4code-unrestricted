@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import type { MessageUsage } from '../api/types.js'
 import { usageCost } from './sessionStats.js'
+import { modeKey } from '../mode.js'
+import { secureGetItem, secureSetItem } from '../vault/auxStorage.js'
 
 /**
  * 用量账本：按「日 / 模型 / 会话」累计每次请求的 token 与费用，
@@ -14,7 +16,7 @@ import { usageCost } from './sessionStats.js'
  * 读取时对缺字段一律补默认值，所以 v1 的历史数据可以直接升级，不需要迁移脚本。
  */
 
-const STORAGE_KEY = 'chat-demo:usage-ledger'
+const STORAGE_KEY = modeKey('usage-ledger')
 /** 账本结构版本；以后加字段时继续往上加，读取端按缺省值兼容旧数据 */
 export const LEDGER_VERSION = 2
 /** 保留天数：一年多的趋势足够看，又不至于让 localStorage 膨胀 */
@@ -140,7 +142,7 @@ const readDay = (value: unknown): DayUsage | null => {
 
 const read = (): Record<string, DayUsage> => {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = secureGetItem(STORAGE_KEY)
     if (!raw) {
       return {}
     }
@@ -168,7 +170,7 @@ const read = (): Record<string, DayUsage> => {
 
 const write = (days: Record<string, DayUsage>) => {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: LEDGER_VERSION, days }))
+    secureSetItem(STORAGE_KEY, JSON.stringify({ version: LEDGER_VERSION, days }))
   } catch {
     // 隐私模式下写不进去也不影响本次展示
   }

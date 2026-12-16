@@ -1,6 +1,7 @@
 import clsx from 'clsx'
 import { useIsMobile } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
+import { APP_MODE } from '../../services/mode.js'
 import type { Session } from '../../services/chat/types.js'
 import {
   forkSession,
@@ -8,6 +9,7 @@ import {
   setSessionSystemPrompt,
 } from '../../services/chat/store.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
+import { MinimalComposer } from '../chatInput/MinimalComposer.js'
 import { Button } from '../base/Button.js'
 import { showToast } from '../base/toastState.js'
 import { MessageList } from '../messages/MessageList.js'
@@ -36,20 +38,22 @@ export const SessionView = ({
           <div className={clsx(styles.title, siderCollapsed && styles.withCollapsedSider)}>
             {title}
           </div>
-          <Button
-            variant="outlined"
-            size="s"
-            className={styles.headerAction}
-            onClick={() => {
-              const forked = forkSession(session.id)
-              showToast(forked ? { key: 'forkCreated' } : { key: 'forkFailed' })
-            }}
-          >
-            {t('forkToNewChat')}
-          </Button>
+          {APP_MODE === 'legacy' ? (
+            <Button
+              variant="outlined"
+              size="s"
+              className={styles.headerAction}
+              onClick={() => {
+                const forked = forkSession(session.id)
+                showToast(forked ? { key: 'forkCreated' } : { key: 'forkFailed' })
+              }}
+            >
+              {t('forkToNewChat')}
+            </Button>
+          ) : null}
         </div>
       )}
-      {session.systemPrompt ? (
+      {APP_MODE !== 'guard' && session.systemPrompt ? (
         <div className={styles.promptNotice}>
           <span className={styles.promptNoticeText}>{t('sessionPromptNotice')}</span>
           <button
@@ -80,7 +84,11 @@ export const SessionView = ({
         streaming={streaming}
         footer={
           <div className={styles.inputContainer}>
-            <ChatInput sessionId={session.id} />
+            {APP_MODE === 'legacy' ? (
+              <ChatInput sessionId={session.id} />
+            ) : (
+              <MinimalComposer sessionId={session.id} />
+            )}
             <div className={styles.caveat}>{t('contentCaveat')}</div>
           </div>
         }

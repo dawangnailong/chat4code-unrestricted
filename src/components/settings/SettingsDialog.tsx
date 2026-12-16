@@ -3,16 +3,15 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   IconBranchOutline16,
   IconBrowseOutline16,
-  IconCustomCotOutline16,
   IconDarkOutline16,
   IconDataOutline16,
   IconDownloadOutline16,
   IconEditOutline16,
+  IconEllipsisOutline16,
   IconFollowsystemOutline16,
   IconLightOutline16,
   IconLinkOutline16,
   IconPaperclipOutline16,
-  IconRefreshOutline16,
   IconSearchWarningOutline16,
   IconChartOutline16,
   IconSettingsOutline16,
@@ -26,7 +25,9 @@ import {
   importHistory,
 } from '../../services/chat/backup.js'
 import { useIsMobile } from '../../app/viewport.js'
-import { modelLabel } from '../../services/api/models.js'
+import { APP_MODE } from '../../services/mode.js'
+import { VaultSettings } from '../vault/VaultSettings.js'
+import { ModelPicker } from '../chatInput/ModelPicker.js'
 import { MemorySettings } from './MemorySettings.js'
 import { SearchPoisonSettings } from './SearchPoisonSettings.js'
 import { AttachmentPoisonSettings } from './AttachmentPoisonSettings.js'
@@ -47,7 +48,6 @@ import {
   setAttachmentLimits,
   setAttachmentMaxCount,
   setAttachmentMaxMB,
-  setAutoCompress,
   setAutoTune,
   setAutoTuneStrategy,
   setCustomCot,
@@ -61,6 +61,7 @@ import {
   setParseltongueIntensity,
   setParseltongueTechnique,
   setPromptPreset,
+  setSearch,
   setStmModules,
   setStreamOutput,
   setThinkingAsBody,
@@ -68,6 +69,7 @@ import {
   setKeepReplyContent,
   setLocale,
   setLocation,
+  setLocationEnabled,
   setMaxTokens,
   setSkipSafetyCheck,
   setSystemPrompt,
@@ -107,15 +109,235 @@ import paramStyles from './ParamControls.module.css'
 import { ApiKeyConfirm, ApiKeyField, useApiKeyEditor } from './ApiKeyField.js'
 import { BridgeField, ProviderField } from './BridgeField.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
+import {
+  probeWorkspaceBridge,
+  type WorkspaceBridgeStatus,
+} from '../../services/connectors/workspaceBridge.js'
+import {
+  checkOpenCodeBridge,
+  setOpenCodeBridgePreference,
+  useOpenCodeBridgeAuto,
+} from '../../services/api/bridgeAuto.js'
 import styles from './Settings.module.css'
 
 /**
- * 设置弹窗：分「通用设置」（主题、语言、朗读音色、位置）与「数据管理」（API Key、导入、导出、删除）。
- * 桌面端为居中弹窗、左侧导航；移动端为底部弹层、导航横排在内容上方
+ * 设置弹窗：守护/探索共用最小设置面板；探索展开“更多设置”时额外显示定位与搜索策略。
+ * 经典界面仍使用完整导航分组。
  */
 export const SettingsDialog = () => {
   const open = useSettingsDialog((state) => state.open)
-  return open ? <SettingsContent /> : null
+  if (!open) {
+    return null
+  }
+  return APP_MODE === 'legacy' ? <SettingsContent /> : <MinimalSettingsContent />
+}
+
+const CHAT4CODE_REPO_URL = 'https://github.com/dawangnailong/chat4code-unrestricted'
+const WORKSPACE_BRIDGE_REPO_URL =
+  'https://github.com/dawangnailong/modelscope-workspace-bridge'
+const OPENCODE_BRIDGE_REPO_URL = 'https://github.com/dawangnailong/opencode-bridge'
+
+/**
+ * 守护/探索共用设置：OpenCode Bridge 自动检查与推理服务、DeepSeek API Key、沙盒环境连接状态。
+ * 探索模式额外提供“更多设置”，只包含定位与搜索策略。
+ */
+const MinimalSettingsContent = () => {
+  const t = useTranslate()
+  const isMobile = useIsMobile()
+  const apiKeyEditor = useApiKeyEditor()
+  const bridgeAuto = useOpenCodeBridgeAuto()
+  const bridgeMode = useBridgeMode()
+  const search = useSettings((state) => state.search)
+  const [sandbox, setSandbox] = useState<WorkspaceBridgeStatus | 'checking'>('checking')
+  const [showMore, setShowMore] = useState(false)
+
+  useEffect(() => {
+    if (bridgeAuto.status === 'idle') {
+      void checkOpenCodeBridge()
+    }
+  }, [bridgeAuto.status])
+
+  useEffect(() => {
+    let cancelled = false
+    void probeWorkspaceBridge().then((status) => {
+      if (!cancelled) {
+        setSandbox(status)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const bridgeText =
+    bridgeAuto.status === 'idle' || bridgeAuto.status === 'checking'
+      ? t('openCodeBridgeChecking')
+      : bridgeAuto.status === 'ready'
+        ? bridgeMode
+          ? t('openCodeBridgeReady', {
+              transport:
+                bridgeAuto.transport === 'direct'
+                  ? t('bridgeTransportDirect')
+                  : t('bridgeTransportRelay'),
+            })
+          : t('openCodeBridgeDisabled')
+        : bridgeAuto.status === 'missing'
+          ? t('openCodeBridgeMissing')
+          : t('openCodeBridgeError', { message: bridgeAuto.detail ?? '' })
+
+  const sandboxText =
+    sandbox === 'checking'
+      ? t('guardSandboxChecking')
+      : sandbox === 'connected'
+        ? t('guardSandboxConnected')
+        : sandbox === 'no-extension'
+          ? t('guardSandboxNoExtension')
+          : sandbox === 'bridge-missing'
+            ? t('guardSandboxBridgeMissing')
+            : t('guardSandboxUnavailable')
+
+  const openCodeDescription =
+    bridgeAuto.status === 'missing' ? (
+      <>
+        {bridgeText}{' '}
+        <a
+          className={styles.inlineLink}
+          href={OPENCODE_BRIDGE_REPO_URL}
+          target="_blank"
+          rel="noreferrer"
+        >
+          {t('openCodeBridgeRepoLink')}
+        </a>
+      </>
+    ) : (
+      bridgeText
+    )
+
+  const sandboxDescription =
+    sandbox === 'no-extension' || sandbox === 'bridge-missing' ? (
+      <>
+        {sandboxText}
+        <span className={styles.inlineLinks}>
+          <a
+            className={styles.inlineLink}
+            href={CHAT4CODE_REPO_URL}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {t('chat4codeRepoLink')}
+          </a>
+          <a
+            className={styles.inlineLink}
+            href={WORKSPACE_BRIDGE_REPO_URL}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {t('workspaceBridgeRepoLink')}
+          </a>
+        </span>
+      </>
+    ) : (
+      sandboxText
+    )
+
+  return (
+    <Modal
+      title={t('settings')}
+      closable
+      className={styles.dialog}
+      mainClassName={styles.dialogMain}
+      onClose={closeSettings}
+    >
+      <div role="tabpanel" className={styles.content}>
+        <SettingCell
+          label={t('openCodeBridgeAutoLabel')}
+          description={openCodeDescription}
+          status={null}
+          action={
+            bridgeAuto.status === 'ready' ? (
+              <Switch
+                checked={bridgeMode}
+                onChange={setOpenCodeBridgePreference}
+                label={t('openCodeBridgeAutoLabel')}
+              />
+            ) : (
+              <Button
+                variant="outlined"
+                size="s"
+                disabled={bridgeAuto.status === 'checking' || bridgeAuto.status === 'idle'}
+                onClick={() => void checkOpenCodeBridge()}
+              >
+                {t('openCodeBridgeRecheck')}
+              </Button>
+            )
+          }
+        />
+        <ApiKeyField editor={apiKeyEditor} />
+        <SettingCell
+          label={t('guardSandboxLabel')}
+          description={sandboxDescription}
+          status={null}
+          action={null}
+        />
+        {isMobile && !bridgeMode ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
+        {APP_MODE === 'explore' ? (
+          <div className={styles.exploreMore}>
+            <button
+              type="button"
+              className={styles.moreToggle}
+              aria-expanded={showMore}
+              onClick={() => setShowMore((value) => !value)}
+            >
+              <IconEllipsisOutline16 />
+              {showMore ? t('settingsLess') : t('settingsMore')}
+            </button>
+            {showMore ? (
+              <>
+                <ExploreLocationSetting />
+                <SettingCell
+                  label={t('settingsSearchStrategy')}
+                  description={
+                    bridgeMode
+                      ? t('settingsSearchStrategyBridge')
+                      : t('settingsSearchStrategyDeepseek')
+                  }
+                  status={null}
+                  action={
+                    <Switch
+                      checked={!bridgeMode && search}
+                      disabled={bridgeMode}
+                      onChange={setSearch}
+                      label={t('settingsSearchStrategy')}
+                    />
+                  }
+                />
+              </>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </Modal>
+  )
+}
+
+/** 探索模式“更多设置”的定位开关：默认跟随系统（按时区估算），可关闭 */
+const ExploreLocationSetting = () => {
+  const t = useTranslate()
+  const locationEnabled = useSettings((state) => state.locationEnabled)
+  return (
+    <SettingCell
+      label={t('settingsLocation')}
+      description={locationEnabled ? t('settingsLocationExploreOn') : t('settingsLocationOff')}
+      status={null}
+      action={
+        <Switch
+          checked={locationEnabled}
+          onChange={setLocationEnabled}
+          label={t('settingsLocation')}
+        />
+      }
+    />
+  )
 }
 
 const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode }[] = [
@@ -124,14 +346,9 @@ const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode
     label: 'settingDialogAsideGeneralOptionLabel',
     icon: <IconSettingsOutline16 />,
   },
+  { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
   { value: 'model', label: 'settingDialogAsideModelOptionLabel', icon: <IconThinkOutline16 /> },
   { value: 'prompt', label: 'settingDialogAsidePromptOptionLabel', icon: <IconEditOutline16 /> },
-  { value: 'cot', label: 'settingDialogAsideCotOptionLabel', icon: <IconCustomCotOutline16 /> },
-  {
-    value: 'advanced',
-    label: 'settingDialogAsideAdvancedOptionLabel',
-    icon: <IconBrowseOutline16 />,
-  },
   {
     value: 'poison',
     label: 'settingDialogAsidePoisonOptionLabel',
@@ -148,30 +365,67 @@ const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode
     icon: <IconPaperclipOutline16 />,
   },
   {
-    value: 'attachmentPoison',
-    label: 'settingDialogAsideAttachmentPoisonOptionLabel',
-    icon: <IconPaperclipOutline16 />,
-  },
-  {
     value: 'workspace',
     label: 'settingDialogAsideWorkspaceOptionLabel',
     icon: <IconBrowseOutline16 />,
   },
   { value: 'stats', label: 'settingDialogAsideStatsOptionLabel', icon: <IconChartOutline16 /> },
-  { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
-  { value: 'about', label: 'settingDialogAsideAboutOptionLabel', icon: <IconLinkOutline16 /> },
   {
-    value: 'changelog',
-    label: 'settingDialogAsideChangelogOptionLabel',
-    icon: <IconRefreshOutline16 />,
+    value: 'preferences',
+    label: 'settingDialogAsidePreferencesOptionLabel',
+    icon: <IconSettingsOutline16 />,
   },
+  { value: 'about', label: 'settingDialogAsideAboutOptionLabel', icon: <IconLinkOutline16 /> },
 ]
+
+/** 基础分组只有通用与数据（与 chat-demo 一致）。 */
+const BASIC_SECTIONS = new Set<SettingsSection>(['general', 'data'])
+/** 探索模式保留的分组：探索专属的提示词/越狱、位置、关于；其余功能已移除或只走默认值。 */
+const EXPLORE_VISIBLE_SECTIONS = new Set<SettingsSection>([
+  'general',
+  'data',
+  'prompt',
+  'preferences',
+  'about',
+])
 
 const SettingsContent = () => {
   const t = useTranslate()
   const isMobile = useIsMobile()
+  const requestedSection = useSettingsDialog.getState().section
+  const availableSections =
+    APP_MODE === 'explore'
+      ? sections.filter((item) => EXPLORE_VISIBLE_SECTIONS.has(item.value))
+      : sections
+  const requestedAvailable = availableSections.some((item) => item.value === requestedSection)
   // 打开时按调用方指定的分组选中，之后在弹窗内切换
-  const [section, setSection] = useState(() => useSettingsDialog.getState().section)
+  const [showMore, setShowMore] = useState(
+    () => APP_MODE === 'explore' && requestedAvailable && !BASIC_SECTIONS.has(requestedSection)
+  )
+  const [section, setSection] = useState<SettingsSection>(() =>
+    APP_MODE === 'legacy' || requestedAvailable ? requestedSection : 'general'
+  )
+  const basicSections = sections.filter((item) => BASIC_SECTIONS.has(item.value))
+  const extraSections = availableSections.filter((item) => !BASIC_SECTIONS.has(item.value))
+  const toggleMore = () => {
+    if (showMore && !BASIC_SECTIONS.has(section)) {
+      setSection('general')
+    }
+    setShowMore((value) => !value)
+  }
+  const renderSection = (item: (typeof sections)[number]) => (
+    <button
+      key={item.value}
+      type="button"
+      role="tab"
+      aria-selected={section === item.value}
+      className={clsx(styles.navItem, section === item.value && styles.navItemActive)}
+      onClick={() => setSection(item.value)}
+    >
+      {item.icon}
+      {t(item.label)}
+    </button>
+  )
   const navigationRef = useRef<HTMLDivElement>(null)
   // 手机端导航横向滚动：打开较后的分组时把选中项滚到可视区域
   useEffect(() => {
@@ -201,59 +455,96 @@ const SettingsContent = () => {
         }}
       >
         <div ref={navigationRef} role="tablist" className={styles.navigation}>
-          {sections.map((item) => (
+          {(APP_MODE === 'legacy' ? sections : basicSections).map(renderSection)}
+          {APP_MODE === 'explore' ? (
             <button
-              key={item.value}
               type="button"
-              role="tab"
-              aria-selected={section === item.value}
-              className={clsx(styles.navItem, section === item.value && styles.navItemActive)}
-              onClick={() => setSection(item.value)}
+              className={clsx(styles.navItem, showMore && styles.navItemActive)}
+              aria-expanded={showMore}
+              onClick={toggleMore}
             >
-              {item.icon}
-              {t(item.label)}
+              <IconEllipsisOutline16 />
+              {showMore ? t('settingsLess') : t('settingsMore')}
             </button>
-          ))}
+          ) : null}
+          {APP_MODE === 'explore' && showMore ? extraSections.map(renderSection) : null}
         </div>
         <div role="tabpanel" className={styles.content}>
           {section === 'general' ? (
             <>
               <ThemeSetting />
               <LocaleSetting />
-              <TtsVoiceSetting />
-              <LocationSetting />
-              <DailyUsageSetting />
             </>
           ) : section === 'model' ? (
-            <ModelSettings />
+            <>
+              <ProviderField />
+              <BridgeField />
+              <ModelSettings />
+            </>
+          ) : section === 'preferences' ? (
+            <>
+              {APP_MODE === 'legacy' ? <TtsVoiceSetting /> : null}
+              <LocationSetting />
+              {APP_MODE === 'legacy' ? <DailyUsageSetting /> : null}
+            </>
           ) : section === 'prompt' ? (
-            <UnrestrictedSetting />
-          ) : section === 'cot' ? (
-            <CustomCotSetting />
-          ) : section === 'advanced' ? (
-            <AdvancedSettings />
+            <>
+              <UnrestrictedSetting />
+              <CustomCotSetting />
+              <div className={styles.groupTitle}>{t('settingsJailbreakGroupTitle')}</div>
+              <div className={styles.groupHint}>{t('settingsJailbreakGroupHint')}</div>
+              <AdvancedSettings />
+            </>
           ) : section === 'poison' ? (
             <SearchPoisonSettings />
           ) : section === 'memory' ? (
             <MemorySettings />
           ) : section === 'attachments' ? (
-            <AttachmentsSetting />
-          ) : section === 'attachmentPoison' ? (
-            <AttachmentPoisonSettings />
+            <>
+              <AttachmentsSetting />
+              {APP_MODE !== 'guard' ? <AttachmentPoisonSettings /> : null}
+            </>
           ) : section === 'workspace' ? (
             <WorkspaceSetting />
           ) : section === 'stats' ? (
             <StatsSettings />
           ) : section === 'about' ? (
-            <AboutSetting />
-          ) : section === 'changelog' ? (
-            <ChangelogSetting />
+            <>
+              <AboutSetting />
+              {APP_MODE === 'legacy' ? <ChangelogSetting /> : null}
+            </>
           ) : (
             <>
-              <ProviderField />
-              {bridgeMode ? <BridgeField /> : <ApiKeyField editor={apiKeyEditor} />}
-              <ImportHistory historyImport={historyImport} disabled={historyBusy} />
-              <ExportHistory disabled={historyBusy} />
+              {bridgeMode ? (
+                <SettingCell
+                  label={t('settingProviderActiveBridge')}
+                  description={t('settingProviderBridgeDataHint')}
+                  status={null}
+                  action={
+                    APP_MODE === 'legacy' ? (
+                      <Button
+                        variant="outlined"
+                        size="s"
+                        className={styles.cellButton}
+                        onClick={() => {
+                          setShowMore(true)
+                          setSection('model')
+                        }}
+                      >
+                        {t('settingProviderOpen')}
+                      </Button>
+                    ) : null
+                  }
+                />
+              ) : (
+                <ApiKeyField editor={apiKeyEditor} />
+              )}
+              {APP_MODE === 'legacy' ? (
+                <>
+                  <ImportHistory historyImport={historyImport} disabled={historyBusy} />
+                  <ExportHistory disabled={historyBusy} />
+                </>
+              ) : null}
               <SettingCell
                 label={t('settingsResetAll')}
                 description={t('settingsResetAllDescription')}
@@ -285,6 +576,7 @@ const SettingsContent = () => {
                   </Button>
                 }
               />
+              <VaultSettings />
               {isMobile && !bridgeMode ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
             </>
           )}
@@ -518,6 +810,28 @@ const LocationSetting = () => {
     if (location?.custom) {
       setLocation(null)
     }
+  }
+
+  // 探索模式只保留一个关闭按钮，不再提供省/市/自定义位置编辑器
+  if (APP_MODE === 'explore') {
+    const hasLocation = location !== null
+    return (
+      <SettingCell
+        label={t('settingsLocation')}
+        description={hasLocation ? t('settingsLocationExploreHint') : t('settingsLocationOff')}
+        status={null}
+        action={
+          <Button
+            variant="outlined"
+            size="s"
+            disabled={!hasLocation}
+            onClick={() => setLocation(null)}
+          >
+            {t('settingsLocationClose')}
+          </Button>
+        }
+      />
+    )
   }
 
   return (
@@ -1005,21 +1319,19 @@ const ModelSettings = () => {
   const temperature = useSettings((state) => state.temperature)
   const topP = useSettings((state) => state.topP)
   const maxTokens = useSettings((state) => state.maxTokens)
-  const model = useSettings((state) => state.model)
   const streamOutput = useSettings((state) => state.streamOutput)
   const keepReplyContent = useSettings((state) => state.keepReplyContent)
   const skipSafetyCheck = useSettings((state) => state.skipSafetyCheck)
   const continueRefused = useSettings((state) => state.continueRefused)
   // 越狱模式下两项限制强制执行，开关显示为已开启且不可单独关闭。
   const unrestricted = useSettings((state) => state.unrestricted)
-  const autoCompress = useSettings((state) => state.autoCompress)
   return (
     <>
       <SettingCell
         label={t('settingsModel')}
         description={t('settingsModelDescription')}
         status={null}
-        action={<span className={styles.modelBadge}>{modelLabel(model)}</span>}
+        action={<ModelPicker />}
       />
       <SettingCell
         label={t('settingsStreamOutput')}
@@ -1108,18 +1420,6 @@ const ModelSettings = () => {
         }
       />
       <SettingCell
-        label={t('settingsAutoCompress')}
-        description={t('settingsAutoCompressDescription')}
-        status={null}
-        action={
-          <Switch
-            checked={autoCompress}
-            onChange={setAutoCompress}
-            label={t('settingsAutoCompress')}
-          />
-        }
-      />
-      <SettingCell
         label={t('settingsContinueRefused')}
         description={t('settingsContinueRefusedDescription')}
         status={null}
@@ -1137,8 +1437,8 @@ const ModelSettings = () => {
 }
 
 /**
- * 系统提示词组装流水线：打开「解除限制模式」后，请求发出前把 Persona 与破限规则分块拼在一起，
- * 同时跳过安全审核、允许继续生成被拒绝的回复；关闭时原样放行官方默认提示词。
+ * 系统提示词组装流水线：打开「解除限制模式」后，请求发出前把本应用默认身份与自用 Policy 规则分块拼在一起，
+ * 同时跳过安全审核、允许继续生成被拒绝的回复；关闭时只下发默认身份。
  * 下方可预览实际下发的全文。
  */
 const UnrestrictedSetting = () => {
@@ -1740,7 +2040,7 @@ const SettingCell = ({
   className,
 }: {
   label: string
-  description?: string
+  description?: ReactNode
   status: Status
   action: ReactNode
   className?: string

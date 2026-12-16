@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import { createId } from '../../utils/id.js'
 import { translate } from '../../i18n/index.js'
+import { modeKey } from '../mode.js'
+import { secureGetItem, secureSetItem } from '../vault/auxStorage.js'
 
 /**
  * 网状记忆库（参考 Operit 的 Memory / MemoryLink / 向量检索）：
@@ -10,7 +12,7 @@ import { translate } from '../../i18n/index.js'
  * 向量在本地用确定性哈希生成，维度可配置，不依赖远端 embedding 服务。
  */
 
-const STORAGE_KEY = 'chat-demo:memory-bank'
+const STORAGE_KEY = modeKey('memory-bank')
 const MAX_NODES = 500
 const MAX_EDGES = 2000
 
@@ -229,7 +231,7 @@ const cosine = (a: number[], b: number[]): number => {
 
 const read = (): MemoryBankState => {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = secureGetItem(STORAGE_KEY)
     if (!raw) {
       return { nodes: [], edges: [] }
     }
@@ -261,7 +263,7 @@ const read = (): MemoryBankState => {
 
 const write = (state: MemoryBankState) => {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+    secureSetItem(STORAGE_KEY, JSON.stringify(state))
   } catch {
     // 存储不可用时只保留内存状态
   }

@@ -5,10 +5,12 @@ import { useAnchoredPosition, useDismiss } from '../base/anchored.js'
 import { IconThinkOutline14 } from '../base/icons.js'
 import {
   EFFORT_LEVELS,
+  reasoningEffortValue,
   setReasoningEffort,
   thinkingBudget,
   useSettings,
 } from '../../services/settings.js'
+import { isBridgeMode } from '../../services/api/provider.js'
 import { useTranslate } from '../../i18n/index.js'
 import styles from './ThinkingSlider.module.css'
 
@@ -113,7 +115,9 @@ export const ThinkingSlider = () => {
                 </span>
                 {effort > 0 ? (
                   <span className={styles.budget}>
-                    {t('thinkingBudgetNote', { tokens: thinkingBudget(effort).toLocaleString() })}
+                    {isBridgeMode()
+                      ? t('thinkingBudgetNote', { tokens: thinkingBudget(effort).toLocaleString() })
+                      : t('thinkingEffortNote', { effort: reasoningEffortValue(effort) })}
                   </span>
                 ) : null}
               </div>

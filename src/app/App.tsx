@@ -28,7 +28,14 @@ import { stopReadAloud } from '../services/speech/readAloud.js'
 import { CollapsedSider } from '../components/sider/CollapsedSider.js'
 import { closeMobileSider } from '../components/sider/mobileSiderState.js'
 import { MobileSider, Sider } from '../components/sider/Sider.js'
+import { installSettingsProfileHelper } from '../services/settingsProfile.js'
+import { checkOpenCodeBridge } from '../services/api/bridgeAuto.js'
+import { probeWorkspaceBridge } from '../services/connectors/workspaceBridge.js'
+import { APP_MODE } from '../services/mode.js'
 import styles from './App.module.css'
+
+// 进入 App 即已解锁（探索）或已读取本地设置；挂出控制台导出辅助
+installSettingsProfileHelper()
 
 export const App = () => {
   const t = useTranslate()
@@ -65,6 +72,13 @@ export const App = () => {
   useEffect(() => onUploadNotice(showToast), [])
   useEffect(bindChatPersistence, [])
 
+  // 嵌入扩展工作区页时主动握手，让扩展页尽早显示沙盒连接状态
+  useEffect(() => {
+    if (APP_MODE !== 'legacy') {
+      void probeWorkspaceBridge()
+    }
+  }, [])
+
   // 搜索结果面板只属于当前会话
   useEffect(closeSearchPanel, [activeId])
   // 切换会话时停止朗读
@@ -74,8 +88,14 @@ export const App = () => {
 
   useEffect(() => {
     void initChat()
-    // 首次打开先在设置里输入 API Key
-    ensureApiKey()
+    if (APP_MODE === 'legacy') {
+      ensureApiKey()
+      return
+    }
+    // 先自动检查 OpenCode Bridge：发现并可用则切到它的推理服务，否则回退 DeepSeek 再检查 API Key
+    void checkOpenCodeBridge().finally(() => {
+      ensureApiKey()
+    })
   }, [])
 
   return (

@@ -4,6 +4,8 @@ import { streamMessage } from '../api/client.js'
 import { useSettings } from '../settings.js'
 import { translate } from '../../i18n/index.js'
 import { removeSavedMemoryNode, upsertSavedMemoryNode } from './memoryBank.js'
+import { modeKey } from '../mode.js'
+import { secureGetItem, secureSetItem } from '../vault/auxStorage.js'
 
 /**
  * 长期记忆（参考 DeepChat 的 SavedMemory）：
@@ -19,13 +21,13 @@ export type SavedMemoryItem = {
   updatedAt: number
 }
 
-const STORAGE_KEY = 'chat-demo:saved-memories'
+const STORAGE_KEY = modeKey('saved-memories')
 const MAX_MEMORY_CHARS = 1800
 const EXTRACTOR_TIMEOUT = 15_000
 
 const read = (): SavedMemoryItem[] => {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = secureGetItem(STORAGE_KEY)
     if (!raw) {
       return []
     }
@@ -49,7 +51,7 @@ const read = (): SavedMemoryItem[] => {
 
 const write = (items: SavedMemoryItem[]) => {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(items))
+    secureSetItem(STORAGE_KEY, JSON.stringify(items))
   } catch {
     // 存储不可用时只保留内存状态
   }

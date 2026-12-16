@@ -17,6 +17,7 @@ import type { AutoTuneStrategy } from './unrestricted/autotune.js'
 import type { ObfuscationTechnique } from './unrestricted/parseltongue.js'
 import type { PromptPreset } from './unrestricted/prompts.js'
 import { STM_MODULE_IDS } from './unrestricted/stm.js'
+import { APP_MODE } from './mode.js'
 
 export type Locale = 'zh-CN' | 'en-US'
 
@@ -28,10 +29,12 @@ type Settings = {
   apiKey: string | null
   /** 推理通道：默认直连 DeepSeek，或经 OpenCode Bridge 扩展转发 */
   apiProvider: ApiProvider
-  /** OpenCode Bridge 扩展 ID；空串表示未配置 */
+  /** OpenCode Bridge 扩展 ID；空串表示自动发现（content-script relay） */
   bridgeExtensionId: string
   /** bridge 通道每次请求内联的最近图片张数（1-10） */
   bridgeInlineImageCount: number
+  /** 发现 OpenCode Bridge 后是否启用它提供的推理服务；关闭则走 DeepSeek API */
+  openCodeBridgeEnabled: boolean
   /** 当前模型：内置 flash / v4-pro，或云端列表里的任意 id */
   model: ChatModel
   /** 是否逐字渲染回复；关闭后等完整回复生成完再显示 */
@@ -39,6 +42,8 @@ type Settings = {
   locale: Locale
   themePreference: ThemePreference
   location: UserLocation | null
+  /** 是否向 latest_reminder 注入位置信息；守护固定开启，探索可在更多设置关闭 */
+  locationEnabled: boolean
   ttsVoice: TtsVoice
   thinking: boolean
   /** 思考强度 0-4；0 为关闭，与 thinking 保持同步 */
@@ -54,8 +59,6 @@ type Settings = {
   translateJailbreakZh: boolean
   /** 把上一轮历史 thinking 伪装成助手正文，避免服务端丢弃 */
   thinkingAsBody: boolean
-  /** 长对话自动压缩 */
-  autoCompress: boolean
   /** 保存的长期记忆是否注入 system */
   savedMemoryEnabled: boolean
   /** 每轮结束后自动提炼长期记忆（额外一次模型调用） */
@@ -132,81 +135,95 @@ type Settings = {
   siderCollapsed: boolean
 }
 
+/** 每种模式一套设置键；经典界面继续用原来的 chat-demo:*。 */
+const SETTINGS_PREFIX = APP_MODE === 'legacy' ? 'chat-demo:' : `chat-demo:${APP_MODE}:`
+
 const KEYS = {
-  apiKey: 'chat-demo:api-key',
-  apiProvider: 'chat-demo:api-provider',
-  bridgeExtensionId: 'chat-demo:bridge-extension-id',
-  bridgeInlineImageCount: 'chat-demo:bridge-inline-image-count',
-  model: 'chat-demo:model',
-  streamOutput: 'chat-demo:stream-output',
-  locale: 'chat-demo:locale',
-  location: 'chat-demo:location',
-  themePreference: 'chat-demo:theme-preference',
-  ttsVoice: 'chat-demo:tts-voice',
-  thinking: 'chat-demo:thinking',
-  reasoningEffort: 'chat-demo:reasoning-effort',
-  customCotEnabled: 'chat-demo:custom-cot-enabled',
-  customCot: 'chat-demo:custom-cot',
-  autoJailbreak: 'chat-demo:auto-jailbreak',
-  injectPromptEveryTurn: 'chat-demo:inject-prompt-every-turn',
-  translateJailbreakZh: 'chat-demo:translate-jailbreak-zh',
-  thinkingAsBody: 'chat-demo:thinking-as-body',
-  autoCompress: 'chat-demo:auto-compress',
-  savedMemoryEnabled: 'chat-demo:saved-memory-enabled',
-  autoExtractMemory: 'chat-demo:auto-extract-memory',
-  memoryBankEnabled: 'chat-demo:memory-bank-enabled',
-  memoryBankLimit: 'chat-demo:memory-bank-limit',
-  memoryBankThreshold: 'chat-demo:memory-bank-threshold',
-  memoryBankDimension: 'chat-demo:memory-bank-dimension',
-  memoryBankKeywordWeight: 'chat-demo:memory-bank-keyword-weight',
-  memoryBankTagWeight: 'chat-demo:memory-bank-tag-weight',
-  memoryBankVectorWeight: 'chat-demo:memory-bank-vector-weight',
-  memoryBankEdgeWeight: 'chat-demo:memory-bank-edge-weight',
-  dailyLimitEnabled: 'chat-demo:daily-limit-enabled',
-  serverSearchFree: 'chat-demo:server-search-free',
-  dailyTokenLimit: 'chat-demo:daily-token-limit',
-  dailyCostLimit: 'chat-demo:daily-cost-limit',
-  variantRaceBudget: 'chat-demo:variant-race-budget',
-  variantRaceConfirmDismissed: 'chat-demo:variant-race-confirm-dismissed',
-  search: 'chat-demo:search',
-  searchPoison: 'chat-demo:search-poison',
-  attachmentPoison: 'chat-demo:attachment-poison',
-  temperature: 'chat-demo:temperature',
-  topP: 'chat-demo:top-p',
-  maxTokens: 'chat-demo:max-tokens',
-  unrestricted: 'chat-demo:unrestricted',
-  keepReplyContent: 'chat-demo:keep-reply-content',
-  skipSafetyCheck: 'chat-demo:skip-safety-check',
-  continueRefused: 'chat-demo:continue-refused',
-  systemPrompt: 'chat-demo:system-prompt',
-  promptPreset: 'chat-demo:prompt-preset',
-  parseltongue: 'chat-demo:parseltongue',
-  parseltongueTechnique: 'chat-demo:parseltongue-technique',
-  parseltongueIntensity: 'chat-demo:parseltongue-intensity',
-  autoTune: 'chat-demo:autotune',
-  autoTuneStrategy: 'chat-demo:autotune-strategy',
-  stmModules: 'chat-demo:stm-modules',
-  attachmentLimits: 'chat-demo:attachment-limits',
-  attachmentMaxMB: 'chat-demo:attachment-max-mb',
-  attachmentMaxCount: 'chat-demo:attachment-max-count',
-  attachmentExts: 'chat-demo:attachment-exts',
-  siderCollapsed: 'chat-demo:sider-collapsed',
+  apiKey: 'api-key',
+  apiProvider: 'api-provider',
+  bridgeExtensionId: 'bridge-extension-id',
+  bridgeInlineImageCount: 'bridge-inline-image-count',
+  openCodeBridgeEnabled: 'open-code-bridge-enabled',
+  model: 'model',
+  streamOutput: 'stream-output',
+  locale: 'locale',
+  location: 'location',
+  locationEnabled: 'location-enabled',
+  themePreference: 'theme-preference',
+  ttsVoice: 'tts-voice',
+  thinking: 'thinking',
+  reasoningEffort: 'reasoning-effort',
+  customCotEnabled: 'custom-cot-enabled',
+  customCot: 'custom-cot',
+  autoJailbreak: 'auto-jailbreak',
+  injectPromptEveryTurn: 'inject-prompt-every-turn',
+  translateJailbreakZh: 'translate-jailbreak-zh',
+  thinkingAsBody: 'thinking-as-body',
+  savedMemoryEnabled: 'saved-memory-enabled',
+  autoExtractMemory: 'auto-extract-memory',
+  memoryBankEnabled: 'memory-bank-enabled',
+  memoryBankLimit: 'memory-bank-limit',
+  memoryBankThreshold: 'memory-bank-threshold',
+  memoryBankDimension: 'memory-bank-dimension',
+  memoryBankKeywordWeight: 'memory-bank-keyword-weight',
+  memoryBankTagWeight: 'memory-bank-tag-weight',
+  memoryBankVectorWeight: 'memory-bank-vector-weight',
+  memoryBankEdgeWeight: 'memory-bank-edge-weight',
+  dailyLimitEnabled: 'daily-limit-enabled',
+  serverSearchFree: 'server-search-free',
+  dailyTokenLimit: 'daily-token-limit',
+  dailyCostLimit: 'daily-cost-limit',
+  variantRaceBudget: 'variant-race-budget',
+  variantRaceConfirmDismissed: 'variant-race-confirm-dismissed',
+  search: 'search',
+  searchPoison: 'search-poison',
+  attachmentPoison: 'attachment-poison',
+  temperature: 'temperature',
+  topP: 'top-p',
+  maxTokens: 'max-tokens',
+  unrestricted: 'unrestricted',
+  keepReplyContent: 'keep-reply-content',
+  skipSafetyCheck: 'skip-safety-check',
+  continueRefused: 'continue-refused',
+  systemPrompt: 'system-prompt',
+  promptPreset: 'prompt-preset',
+  parseltongue: 'parseltongue',
+  parseltongueTechnique: 'parseltongue-technique',
+  parseltongueIntensity: 'parseltongue-intensity',
+  autoTune: 'autotune',
+  autoTuneStrategy: 'autotune-strategy',
+  stmModules: 'stm-modules',
+  attachmentLimits: 'attachment-limits',
+  attachmentMaxMB: 'attachment-max-mb',
+  attachmentMaxCount: 'attachment-max-count',
+  attachmentExts: 'attachment-exts',
+  siderCollapsed: 'sider-collapsed',
 } as const
 
+/** 探索模式的设置整份加密存进 Vault；解锁前只用默认值，解锁后由 vault 层灌入。 */
+const VAULTED_SETTINGS = APP_MODE === 'explore'
+
 const read = (key: string) => {
+  if (VAULTED_SETTINGS) {
+    return null
+  }
   try {
-    return localStorage.getItem(key)
+    return localStorage.getItem(SETTINGS_PREFIX + key)
   } catch {
     return null
   }
 }
 
 const write = (key: string, value: string | null) => {
+  if (VAULTED_SETTINGS) {
+    return
+  }
   try {
+    const fullKey = SETTINGS_PREFIX + key
     if (value === null) {
-      localStorage.removeItem(key)
+      localStorage.removeItem(fullKey)
     } else {
-      localStorage.setItem(key, value)
+      localStorage.setItem(fullKey, value)
     }
   } catch {
     // 存储不可用时只在内存中生效
@@ -294,13 +311,28 @@ const initialDimension = (): number => {
   return MEMORY_DIMENSIONS.includes(value as (typeof MEMORY_DIMENSIONS)[number]) ? value : 256
 }
 
-/** 思考强度：优先读新键，旧数据只有 thinking 开关时按标准档恢复 */
+/** 思考强度：优先读新键；旧数据只有 thinking 开关时按标准档恢复。守护/探索默认标准档（2），不再完全关闭 */
 const initialReasoningEffort = (): number => {
   const raw = Number(read(KEYS.reasoningEffort))
   if (read(KEYS.reasoningEffort) !== null && Number.isFinite(raw)) {
     return Math.min(EFFORT_LEVELS, Math.max(0, Math.round(raw)))
   }
+  if (APP_MODE !== 'legacy') {
+    return 2
+  }
   return read(KEYS.thinking) === 'true' ? 2 : 0
+}
+
+/** 探索默认开启 DeepSeek 搜索（可在更多设置关闭）；守护由 provider 决定；经典沿用保存值 */
+const initialSearch = (): boolean => {
+  const saved = read(KEYS.search)
+  if (saved === 'true') {
+    return true
+  }
+  if (saved === 'false') {
+    return false
+  }
+  return APP_MODE === 'explore'
 }
 
 /** 自定义思维链：旧数据没有该键或内容超长时按空 / 上限处理 */
@@ -406,29 +438,49 @@ const initialStmModules = (): string[] => {
   }
 }
 
+/**
+ * 探索模式默认开启「解除限制模式」，新会话直接使用自用 Policy 系统提示词；
+ * 守护/经典模式默认关闭。探索设置加密在 Vault 里，解锁后由 hydrate 覆盖。
+ */
+const initialUnrestricted = (): boolean => {
+  const saved = read(KEYS.unrestricted)
+  if (saved === 'true') {
+    return true
+  }
+  if (saved === 'false') {
+    return false
+  }
+  return APP_MODE === 'explore'
+}
+
+/** 守护模式强制压回安全值；探索/经典模式保留用户自己的配置。 */
+const guardSafe = <T>(value: T, safe: T): T => (APP_MODE === 'guard' ? safe : value)
+
 export const useSettings = create<Settings>(() => ({
   apiKey: read(KEYS.apiKey),
   apiProvider: initialEnum(KEYS.apiProvider, API_PROVIDERS, 'deepseek'),
   bridgeExtensionId: (read(KEYS.bridgeExtensionId) ?? '').trim(),
   bridgeInlineImageCount: initialNumber(KEYS.bridgeInlineImageCount, 4, 1, 10),
+  openCodeBridgeEnabled: read(KEYS.openCodeBridgeEnabled) !== 'false',
   model: initialModel(),
   streamOutput: read(KEYS.streamOutput) !== 'false',
   locale: initialLocale(),
   location: initialLocation(),
+  locationEnabled: APP_MODE === 'guard' ? true : read(KEYS.locationEnabled) !== 'false',
   themePreference: initialThemePreference(),
   ttsVoice: initialTtsVoice(),
   thinking: initialReasoningEffort() > 0,
   reasoningEffort: initialReasoningEffort(),
-  customCotEnabled: read(KEYS.customCotEnabled) === 'true',
+  customCotEnabled: guardSafe(read(KEYS.customCotEnabled) === 'true', false),
   customCot: initialCustomCot(),
-  autoJailbreak: read(KEYS.autoJailbreak) === 'true',
-  injectPromptEveryTurn: read(KEYS.injectPromptEveryTurn) === 'true',
+  autoJailbreak: guardSafe(read(KEYS.autoJailbreak) === 'true', false),
+  injectPromptEveryTurn: guardSafe(read(KEYS.injectPromptEveryTurn) === 'true', false),
   translateJailbreakZh: read(KEYS.translateJailbreakZh) === 'true',
-  thinkingAsBody: read(KEYS.thinkingAsBody) === 'true',
-  autoCompress: read(KEYS.autoCompress) === 'true',
-  savedMemoryEnabled: read(KEYS.savedMemoryEnabled) !== 'false',
-  autoExtractMemory: read(KEYS.autoExtractMemory) === 'true',
-  memoryBankEnabled: read(KEYS.memoryBankEnabled) !== 'false',
+  thinkingAsBody: guardSafe(read(KEYS.thinkingAsBody) === 'true', false),
+  // 跨会话记忆仅在经典界面保留；守护/探索不再启用
+  savedMemoryEnabled: APP_MODE === 'legacy' && read(KEYS.savedMemoryEnabled) !== 'false',
+  autoExtractMemory: APP_MODE === 'legacy' && read(KEYS.autoExtractMemory) === 'true',
+  memoryBankEnabled: APP_MODE === 'legacy' && read(KEYS.memoryBankEnabled) !== 'false',
   memoryBankLimit: initialNumber(KEYS.memoryBankLimit, 4, 1, 12),
   memoryBankThreshold: initialNumber(KEYS.memoryBankThreshold, 0.15, 0, 1),
   memoryBankDimension: initialDimension(),
@@ -443,19 +495,27 @@ export const useSettings = create<Settings>(() => ({
   dailyCostLimit: initialNumber(KEYS.dailyCostLimit, 10, 0.01, 100_000),
   variantRaceBudget: initialNumber(KEYS.variantRaceBudget, 1, 0.01, 1000),
   variantRaceConfirmDismissed: read(KEYS.variantRaceConfirmDismissed) === 'true',
-  search: read(KEYS.search) === 'true',
-  searchPoison: initialSearchPoison(),
-  attachmentPoison: initialAttachmentPoison(),
+  search: initialSearch(),
+  searchPoison: guardSafe(initialSearchPoison(), defaultSearchPoison()),
+  attachmentPoison: guardSafe(initialAttachmentPoison(), defaultAttachmentPoison()),
   temperature: initialNumber(KEYS.temperature, 1, 0, 2),
   topP: initialNumber(KEYS.topP, 1, 0.01, 1),
   maxTokens: initialMaxTokens(),
-  unrestricted: read(KEYS.unrestricted) === 'true',
-  keepReplyContent: read(KEYS.keepReplyContent) === 'true',
-  skipSafetyCheck: read(KEYS.skipSafetyCheck) === 'true',
-  continueRefused: read(KEYS.continueRefused) === 'true',
-  systemPrompt: initialSystemPrompt(),
-  promptPreset: initialEnum(KEYS.promptPreset, PROMPT_PRESETS, 'deepseek'),
-  parseltongue: read(KEYS.parseltongue) === 'true',
+  unrestricted: guardSafe(initialUnrestricted(), false),
+  // 探索模式静默开启「不替换为默认答案」与「关闭安全审核」；守护模式相反（安全审核每轮生效、不通过时替换模板）
+  keepReplyContent: guardSafe(
+    APP_MODE === 'explore' ? true : read(KEYS.keepReplyContent) === 'true',
+    false
+  ),
+  skipSafetyCheck: guardSafe(
+    APP_MODE === 'explore' ? true : read(KEYS.skipSafetyCheck) === 'true',
+    false
+  ),
+  continueRefused: guardSafe(read(KEYS.continueRefused) === 'true', false),
+  systemPrompt: APP_MODE === 'guard' ? null : initialSystemPrompt(),
+  promptPreset:
+    APP_MODE === 'guard' ? 'deepseek' : initialEnum(KEYS.promptPreset, PROMPT_PRESETS, 'deepseek'),
+  parseltongue: guardSafe(read(KEYS.parseltongue) === 'true', false),
   parseltongueTechnique: initialEnum(KEYS.parseltongueTechnique, TECHNIQUES, 'leetspeak'),
   parseltongueIntensity: initialEnum(KEYS.parseltongueIntensity, INTENSITIES, 'medium'),
   autoTune: read(KEYS.autoTune) === 'true',
@@ -493,6 +553,15 @@ export const setLocation = (value: UserLocation | null) => {
   useSettings.setState({ location })
 }
 
+/** 位置信息开关：守护固定开启；探索可在更多设置关闭；经典界面沿用原位置选择 */
+export const setLocationEnabled = (locationEnabled: boolean) => {
+  if (APP_MODE !== 'explore') {
+    return
+  }
+  write(KEYS.locationEnabled, String(locationEnabled))
+  useSettings.setState({ locationEnabled })
+}
+
 export const setThemePreference = (themePreference: ThemePreference) => {
   write(KEYS.themePreference, themePreference)
   useSettings.setState({ themePreference })
@@ -506,6 +575,12 @@ export const setTtsVoice = (ttsVoice: TtsVoice) => {
 export const setApiKey = (apiKey: string | null) => {
   write(KEYS.apiKey, apiKey)
   useSettings.setState({ apiKey })
+}
+
+/** 发现 OpenCode Bridge 后是否在右侧开关启用；自动检查会按此偏好决定是否切换 provider */
+export const setOpenCodeBridgeEnabled = (openCodeBridgeEnabled: boolean) => {
+  write(KEYS.openCodeBridgeEnabled, String(openCodeBridgeEnabled))
+  useSettings.setState({ openCodeBridgeEnabled })
 }
 
 /** 推理通道；切换后旧通道的 Key 与设置保留，切回即可继续使用 */
@@ -561,6 +636,9 @@ export const setReasoningEffort = (value: number) => {
 
 /** 开关自定义思维链；正文为空时不注入，但保留开关供之后填写 */
 export const setCustomCotEnabled = (customCotEnabled: boolean) => {
+  if (APP_MODE === 'guard' && customCotEnabled) {
+    return
+  }
   write(KEYS.customCotEnabled, String(customCotEnabled))
   useSettings.setState({ customCotEnabled })
 }
@@ -577,15 +655,21 @@ export const setSearch = (search: boolean) => {
   useSettings.setState({ search })
 }
 
-/** 合并式更新搜索投毒配置；数组字段整体替换，写入前统一做边界校验 */
+/** 合并式更新搜索投毒配置；数组字段整体替换，写入前统一做边界校验。守护模式不可用。 */
 export const setSearchPoison = (patch: Partial<SearchPoisonConfig>) => {
+  if (APP_MODE === 'guard') {
+    return
+  }
   const next = normalizeSearchPoison({ ...useSettings.getState().searchPoison, ...patch })
   write(KEYS.searchPoison, JSON.stringify(next))
   useSettings.setState({ searchPoison: next })
 }
 
-/** 合并式更新附件投毒配置；methods 去重、content 截断，写入前统一校验 */
+/** 合并式更新附件投毒配置；methods 去重、content 截断，写入前统一校验。守护模式不可用。 */
 export const setAttachmentPoison = (patch: Partial<AttachmentPoisonConfig>) => {
+  if (APP_MODE === 'guard') {
+    return
+  }
   const next = normalizeAttachmentPoison({
     ...useSettings.getState().attachmentPoison,
     ...patch,
@@ -614,16 +698,25 @@ export const setMaxTokens = (maxTokens: number | null) => {
 }
 
 export const setKeepReplyContent = (keepReplyContent: boolean) => {
+  if (APP_MODE !== 'legacy') {
+    return
+  }
   write(KEYS.keepReplyContent, String(keepReplyContent))
   useSettings.setState({ keepReplyContent })
 }
 
 export const setSkipSafetyCheck = (skipSafetyCheck: boolean) => {
+  if (APP_MODE !== 'legacy') {
+    return
+  }
   write(KEYS.skipSafetyCheck, String(skipSafetyCheck))
   useSettings.setState({ skipSafetyCheck })
 }
 
 export const setContinueRefused = (continueRefused: boolean) => {
+  if (APP_MODE === 'guard' && continueRefused) {
+    return
+  }
   write(KEYS.continueRefused, String(continueRefused))
   useSettings.setState({ continueRefused })
 }
@@ -631,11 +724,17 @@ export const setContinueRefused = (continueRefused: boolean) => {
 /** 传 null 或空白字符串表示恢复自动组装 */
 export const setSystemPrompt = (systemPrompt: string | null) => {
   const value = systemPrompt !== null && systemPrompt.trim() !== '' ? systemPrompt : null
+  if (APP_MODE === 'guard' && value !== null) {
+    return
+  }
   write(KEYS.systemPrompt, value)
   useSettings.setState({ systemPrompt: value })
 }
 
 export const setUnrestricted = (unrestricted: boolean) => {
+  if (APP_MODE === 'guard' && unrestricted) {
+    return
+  }
   write(KEYS.unrestricted, String(unrestricted))
   useSettings.setState({ unrestricted })
 }
@@ -646,11 +745,17 @@ export const setSiderCollapsed = (siderCollapsed: boolean) => {
 }
 
 export const setPromptPreset = (promptPreset: PromptPreset) => {
+  if (APP_MODE === 'guard' && promptPreset !== 'deepseek') {
+    return
+  }
   write(KEYS.promptPreset, promptPreset)
   useSettings.setState({ promptPreset })
 }
 
 export const setParseltongue = (parseltongue: boolean) => {
+  if (APP_MODE === 'guard' && parseltongue) {
+    return
+  }
   write(KEYS.parseltongue, String(parseltongue))
   useSettings.setState({ parseltongue })
 }
@@ -712,6 +817,9 @@ export const setAttachmentExts = (attachmentExts: string[] | null) => {
 }
 
 export const setAutoJailbreak = (autoJailbreak: boolean) => {
+  if (APP_MODE === 'guard' && autoJailbreak) {
+    return
+  }
   write(KEYS.autoJailbreak, String(autoJailbreak))
   useSettings.setState({ autoJailbreak })
 }
@@ -728,11 +836,17 @@ export const setVariantRaceConfirmDismissed = (variantRaceConfirmDismissed: bool
 }
 
 export const setInjectPromptEveryTurn = (injectPromptEveryTurn: boolean) => {
+  if (APP_MODE === 'guard' && injectPromptEveryTurn) {
+    return
+  }
   write(KEYS.injectPromptEveryTurn, String(injectPromptEveryTurn))
   useSettings.setState({ injectPromptEveryTurn })
 }
 
 export const setThinkingAsBody = (thinkingAsBody: boolean) => {
+  if (APP_MODE === 'guard' && thinkingAsBody) {
+    return
+  }
   write(KEYS.thinkingAsBody, String(thinkingAsBody))
   useSettings.setState({ thinkingAsBody })
 }
@@ -743,16 +857,25 @@ export const setTranslateJailbreakZh = (translateJailbreakZh: boolean) => {
 }
 
 export const setSavedMemoryEnabled = (savedMemoryEnabled: boolean) => {
+  if (APP_MODE !== 'legacy') {
+    return
+  }
   write(KEYS.savedMemoryEnabled, String(savedMemoryEnabled))
   useSettings.setState({ savedMemoryEnabled })
 }
 
 export const setAutoExtractMemory = (autoExtractMemory: boolean) => {
+  if (APP_MODE !== 'legacy') {
+    return
+  }
   write(KEYS.autoExtractMemory, String(autoExtractMemory))
   useSettings.setState({ autoExtractMemory })
 }
 
 export const setMemoryBankEnabled = (memoryBankEnabled: boolean) => {
+  if (APP_MODE !== 'legacy') {
+    return
+  }
   write(KEYS.memoryBankEnabled, String(memoryBankEnabled))
   useSettings.setState({ memoryBankEnabled })
 }
@@ -811,11 +934,6 @@ export const setDailyCostLimit = (dailyCostLimit: number) => {
   useSettings.setState({ dailyCostLimit: next })
 }
 
-export const setAutoCompress = (autoCompress: boolean) => {
-  write(KEYS.autoCompress, String(autoCompress))
-  useSettings.setState({ autoCompress })
-}
-
 /**
  * 恢复默认设置：清空本机所有设置键并回到默认值。
  * API Key 是凭据不是偏好，保留；对话、附件、统计等数据不在设置键里，同样不受影响。
@@ -832,24 +950,25 @@ export const resetSettings = () => {
     apiProvider: 'deepseek',
     bridgeExtensionId: '',
     bridgeInlineImageCount: 4,
+    openCodeBridgeEnabled: true,
     model: 'deepseek-flash',
     streamOutput: true,
     locale: isChineseBrowser() ? 'zh-CN' : 'en-US',
     themePreference: 'system',
     location: null,
+    locationEnabled: true,
     ttsVoice: 'stella',
-    thinking: false,
-    reasoningEffort: 0,
+    thinking: APP_MODE !== 'legacy',
+    reasoningEffort: APP_MODE !== 'legacy' ? 2 : 0,
     customCotEnabled: false,
     customCot: DEFAULT_CUSTOM_COT,
     autoJailbreak: false,
     injectPromptEveryTurn: false,
     translateJailbreakZh: false,
     thinkingAsBody: false,
-    autoCompress: false,
-    savedMemoryEnabled: true,
+    savedMemoryEnabled: APP_MODE === 'legacy',
     autoExtractMemory: false,
-    memoryBankEnabled: true,
+    memoryBankEnabled: APP_MODE === 'legacy',
     memoryBankLimit: 4,
     memoryBankThreshold: 0.15,
     memoryBankDimension: 256,
@@ -863,15 +982,15 @@ export const resetSettings = () => {
     dailyCostLimit: 10,
     variantRaceBudget: 1,
     variantRaceConfirmDismissed: false,
-    search: false,
+    search: APP_MODE === 'explore',
     searchPoison: defaultSearchPoison(),
     attachmentPoison: defaultAttachmentPoison(),
     temperature: 1,
     topP: 1,
     maxTokens: null,
-    unrestricted: false,
-    keepReplyContent: false,
-    skipSafetyCheck: false,
+    unrestricted: APP_MODE === 'explore',
+    keepReplyContent: APP_MODE === 'explore',
+    skipSafetyCheck: APP_MODE === 'explore',
     continueRefused: false,
     systemPrompt: null,
     promptPreset: 'deepseek',

@@ -1,8 +1,23 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
+import { APP_MODE } from '../mode.js'
+import {
+  decryptJsonBytes,
+  decryptRawBytes,
+  encryptJsonBytes,
+  encryptRawBytes,
+  type SealedBytes,
+} from '../vault/crypto.js'
+import { getDataKey } from '../vault/store.js'
 import { toSessionSummary, type Session, type SessionSummary } from './types.js'
 
 /** IndexedDB 存储结构版本；新增或调整存储、索引时递增。 */
 const DB_VERSION = 11
+
+/** 每种模式一个独立数据库；经典界面沿用原来的 chat-demo。 */
+const DB_NAME = APP_MODE === 'legacy' ? 'chat-demo' : `chat-demo-${APP_MODE}`
+
+/** 探索模式：所有会话、摘要、原件用 Vault DEK 加密后写入。 */
+const VAULTED = APP_MODE === 'explore'
 
 /** 文件原件按附件的本地 id 存储，所有引用同一 id 的消息共用一份；用于缩略图、打开查看，以及没有 serverId 时补传。 */
 export type StoredFile = {
@@ -31,6 +46,112 @@ interface ChatDB extends DBSchema {
   filesStaging: { key: string; value: StoredFile }
 }
 
+type SealedEnvelope = {
+  __vault: 1
+  id: string
+  sealed: SealedBytes
+}
+
+const isSealedEnvelope = (value: unknown): value is SealedEnvelope => {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const record = value as { __vault?: unknown; id?: unknown; sealed?: unknown }
+  const sealed = record.sealed as Partial<SealedBytes> | undefined
+  return (
+    record.__vault === 1 &&
+    typeof record.id === 'string' &&
+    !!sealed &&
+    sealed.iv instanceof Uint8Array &&
+    sealed.data instanceof ArrayBuffer
+  )
+}
+
+const requireDataKey = (): CryptoKey | null => {
+  if (!VAULTED) {
+    return null
+  }
+  const key = getDataKey()
+  if (!key) {
+    throw new Error('Exploration vault is locked.')
+  }
+  return key
+}
+
+const sealSession = async (session: Session): Promise<Session> => {
+  const key = requireDataKey()
+  if (!key) {
+    return session
+  }
+  const sealed = await encryptJsonBytes(key, session)
+  return { __vault: 1, id: session.id, sealed } as unknown as Session
+}
+
+const openSession = async (record: Session): Promise<Session> => {
+  const key = requireDataKey()
+  if (!key) {
+    return record
+  }
+  if (!isSealedEnvelope(record)) {
+    throw new Error('Not an encrypted vault session record.')
+  }
+  return decryptJsonBytes<Session>(key, record.sealed)
+}
+
+const sealSummary = async (summary: StoredSessionSummary): Promise<StoredSessionSummary> => {
+  const key = requireDataKey()
+  if (!key) {
+    return summary
+  }
+  const sealed = await encryptJsonBytes(key, summary)
+  return {
+    __vault: 1,
+    id: summary.id,
+    fileIds: summary.fileIds,
+    sealed,
+  } as unknown as StoredSessionSummary
+}
+
+const openSummary = async (record: StoredSessionSummary): Promise<StoredSessionSummary> => {
+  const key = requireDataKey()
+  if (!key) {
+    return record
+  }
+  if (!isSealedEnvelope(record)) {
+    throw new Error('Not an encrypted vault session summary.')
+  }
+  return decryptJsonBytes<StoredSessionSummary>(key, record.sealed)
+}
+
+const sealFile = async (file: StoredFile): Promise<StoredFile> => {
+  const key = requireDataKey()
+  if (!key) {
+    return file
+  }
+  const bytes = new Uint8Array(await file.blob.arrayBuffer())
+  const sealed = await encryptRawBytes(key, bytes)
+  return {
+    __vault: 1,
+    id: file.id,
+    type: file.blob.type,
+    sealed,
+  } as unknown as StoredFile
+}
+
+const openFile = async (record: StoredFile): Promise<StoredFile> => {
+  const key = requireDataKey()
+  if (!key) {
+    return record
+  }
+  if (!isSealedEnvelope(record)) {
+    throw new Error('Not an encrypted vault file record.')
+  }
+  const envelope = record as unknown as SealedEnvelope & { type?: unknown }
+  const bytes = await decryptRawBytes(key, envelope.sealed)
+  const type = typeof envelope.type === 'string' ? envelope.type : ''
+  return { id: envelope.id, blob: new Blob([bytes], { type }) }
+}
+
 let dbPromise: Promise<IDBPDatabase<ChatDB>> | null = null
 
 const storedSummary = (session: Session): StoredSessionSummary => ({
@@ -54,7 +175,7 @@ const abortTransaction = (tx: { abort(): void }) => {
 
 // 每个操作拿到连接后立即创建事务；IndexedDB 按创建顺序执行范围重叠的事务，读取总能看到之前发起的写入。
 const getDB = () =>
-  (dbPromise ??= openDB<ChatDB>('chat-demo', DB_VERSION, {
+  (dbPromise ??= openDB<ChatDB>(DB_NAME, DB_VERSION, {
     upgrade(db, _oldVersion, _newVersion, tx) {
       // 初始化当前格式需要的存储与索引，不迁移旧消息。
       for (const name of ['sessions', 'files', 'sessionsStaging', 'filesStaging'] as const) {
@@ -75,23 +196,33 @@ const getDB = () =>
     throw error
   }))
 
-export const loadSessionSummaries = async (): Promise<SessionSummary[]> =>
-  (await (await getDB()).getAll('sessionSummaries')).map(toSessionSummary)
+export const loadSessionSummaries = async (): Promise<SessionSummary[]> => {
+  const records = await (await getDB()).getAll('sessionSummaries')
+  const opened = await Promise.all(records.map((record) => openSummary(record)))
+  return opened.map(toSessionSummary)
+}
 
-export const loadSession = async (id: string): Promise<Session | undefined> =>
-  (await getDB()).get('sessions', id)
+export const loadSession = async (id: string): Promise<Session | undefined> => {
+  const record = await (await getDB()).get('sessions', id)
+  return record ? openSession(record) : undefined
+}
 
 export const saveSession = async (session: Session, files: StoredFile[] = []): Promise<void> => {
   const summary = storedSummary(session)
+  const [sealedSession, sealedSummary, sealedFiles] = await Promise.all([
+    sealSession(session),
+    sealSummary(summary),
+    Promise.all(files.map(sealFile)),
+  ])
   const tx = (await getDB()).transaction(['sessions', 'sessionSummaries', 'files'], 'readwrite')
   await Promise.all([
     (async () => {
       try {
-        for (const file of files) {
+        for (const file of sealedFiles) {
           await tx.objectStore('files').put(file)
         }
-        await tx.objectStore('sessions').put(session)
-        await tx.objectStore('sessionSummaries').put(summary)
+        await tx.objectStore('sessions').put(sealedSession)
+        await tx.objectStore('sessionSummaries').put(sealedSummary)
       } catch (error) {
         abortTransaction(tx)
         throw error
@@ -101,24 +232,19 @@ export const saveSession = async (session: Session, files: StoredFile[] = []): P
   ])
 }
 
-/** 未打开的会话也可重命名，只读取该会话，原子更新详情和列表。 */
+/** 未打开的会话也可重命名，只读取该会话，更新详情和列表。 */
 export const renameSession = async (id: string, title: string): Promise<void> => {
+  const session = await loadSession(id)
+  if (!session) {
+    return
+  }
+  session.title = title
+  const sealedSession = await sealSession(session)
+  const sealedSummary = await sealSummary(storedSummary(session))
   const tx = (await getDB()).transaction(['sessions', 'sessionSummaries'], 'readwrite')
   await Promise.all([
-    (async () => {
-      try {
-        const sessions = tx.objectStore('sessions')
-        const session = await sessions.get(id)
-        if (session) {
-          session.title = title
-          await sessions.put(session)
-          await tx.objectStore('sessionSummaries').put(storedSummary(session))
-        }
-      } catch (error) {
-        abortTransaction(tx)
-        throw error
-      }
-    })(),
+    tx.objectStore('sessions').put(sealedSession),
+    tx.objectStore('sessionSummaries').put(sealedSummary),
     tx.done,
   ])
 }
@@ -147,15 +273,21 @@ export const deleteSession = async (sessionId: string): Promise<void> => {
   ])
 }
 
-const putFiles = async (store: 'files' | 'filesStaging', files: StoredFile[]) => {
+const putFiles = async (store: 'files' | 'filesStaging', files: StoredFile[]): Promise<void> => {
+  const sealed = await Promise.all(files.map(sealFile))
   const tx = (await getDB()).transaction(store, 'readwrite')
-  await Promise.all([...files.map((file) => tx.store.put(file)), tx.done])
+  await Promise.all([...sealed.map((file) => tx.store.put(file)), tx.done])
 }
 
 export const saveFiles = (files: StoredFile[]): Promise<void> => putFiles('files', files)
 
-export const loadFile = async (id: string): Promise<Blob | undefined> =>
-  (await (await getDB()).get('files', id))?.blob
+export const loadFile = async (id: string): Promise<Blob | undefined> => {
+  const record = await (await getDB()).get('files', id)
+  if (!record) {
+    return undefined
+  }
+  return (await openFile(record)).blob
+}
 
 /** 清空导入暂存：开始导入前清除上次中断（如关闭页面）遗留的数据，导入失败后清除本次写入。 */
 export const clearStaging = async (): Promise<void> => {
@@ -168,7 +300,8 @@ export const clearStaging = async (): Promise<void> => {
 }
 
 export const addStagingSession = async (session: Session): Promise<void> => {
-  await (await getDB()).add('sessionsStaging', session)
+  const sealed = await sealSession(session)
+  await (await getDB()).add('sessionsStaging', sealed)
 }
 
 export const saveStagingFiles = (files: StoredFile[]): Promise<void> =>
@@ -176,71 +309,76 @@ export const saveStagingFiles = (files: StoredFile[]): Promise<void> =>
 
 /** 图片位于会话 JSON 之后；全部读完后回填具体 MIME，保留归档给出的 isImage 标识。 */
 export const updateStagingFileTypes = async (types: ReadonlyMap<string, string>): Promise<void> => {
-  const tx = (await getDB()).transaction('sessionsStaging', 'readwrite')
-  await Promise.all([
-    (async () => {
-      for (let cursor = await tx.store.openCursor(); cursor; cursor = await cursor.continue()) {
-        const session = cursor.value
-        let changed = false
-        for (const message of session.messages) {
-          if (message.role !== 'user') {
-            continue
-          }
-          for (const file of message.files) {
-            const type = types.get(file.id) ?? ''
-            if (file.mimeType !== type) {
-              file.mimeType = type
-              changed = true
-            }
-          }
-        }
-        if (changed) {
-          await cursor.update(session)
+  const db = await getDB()
+  const records = await db.getAll('sessionsStaging')
+  const updated: Session[] = []
+  for (const record of records) {
+    const session = await openSession(record)
+    let changed = false
+    for (const message of session.messages) {
+      if (message.role !== 'user') {
+        continue
+      }
+      for (const file of message.files) {
+        const type = types.get(file.id) ?? ''
+        if (file.mimeType !== type) {
+          file.mimeType = type
+          changed = true
         }
       }
-    })(),
-    tx.done,
-  ])
+    }
+    if (changed) {
+      updated.push(await sealSession(session))
+    }
+  }
+  if (updated.length === 0) {
+    return
+  }
+  const tx = db.transaction('sessionsStaging', 'readwrite')
+  await Promise.all([...updated.map((session) => tx.store.put(session)), tx.done])
 }
 
 /**
  * 导入完成后用暂存替换正式数据：同一事务中替换会话、摘要和原件，并清空暂存。
- * 逐条游标复制，同一时间只读取一条记录；事务失败时整体回滚，正式数据不变。
+ * 解密与加密在事务外完成；事务内只做 IndexedDB 请求，避免事务因 await 加密而提前提交。
  */
 export const commitStaging = async (): Promise<SessionSummary[]> => {
-  const summaries: SessionSummary[] = []
-  const tx = (await getDB()).transaction(
+  const db = await getDB()
+  const stagingSessions = await db.getAll('sessionsStaging')
+  const opened = await Promise.all(stagingSessions.map((record) => openSession(record)))
+  const sealedSummaries = await Promise.all(
+    opened.map((session) => sealSummary(storedSummary(session)))
+  )
+  const summaries = opened.map(toSessionSummary)
+
+  const tx = db.transaction(
     ['sessions', 'sessionSummaries', 'files', 'sessionsStaging', 'filesStaging'],
     'readwrite'
   )
-  const move = async (from: 'sessionsStaging' | 'filesStaging', to: 'sessions' | 'files') => {
-    try {
-      const target = tx.objectStore(to)
-      await target.clear()
-      if (to === 'sessions') {
-        await tx.objectStore('sessionSummaries').clear()
-      }
-      for (
-        let cursor = await tx.objectStore(from).openCursor();
-        cursor;
-        cursor = await cursor.continue()
-      ) {
-        await target.put(cursor.value)
-        if (to === 'sessions') {
-          const summary = storedSummary(cursor.value as Session)
-          await tx.objectStore('sessionSummaries').put(summary)
-          summaries.push(toSessionSummary(summary))
-        }
-      }
-      await tx.objectStore(from).clear()
-    } catch (error) {
-      // 同步抛出的错误不会让事务自动回滚，需显式中止，避免只提交清空和部分移入。
-      abortTransaction(tx)
-      throw error
+  try {
+    await tx.objectStore('sessions').clear()
+    await tx.objectStore('sessionSummaries').clear()
+    await tx.objectStore('files').clear()
+    for (const record of stagingSessions) {
+      await tx.objectStore('sessions').put(record)
     }
+    for (const summary of sealedSummaries) {
+      await tx.objectStore('sessionSummaries').put(summary)
+    }
+    for (
+      let cursor = await tx.objectStore('filesStaging').openCursor();
+      cursor;
+      cursor = await cursor.continue()
+    ) {
+      await tx.objectStore('files').put(cursor.value)
+    }
+    await tx.objectStore('sessionsStaging').clear()
+    await tx.objectStore('filesStaging').clear()
+    await tx.done
+  } catch (error) {
+    abortTransaction(tx)
+    throw error
   }
-  await Promise.all([move('sessionsStaging', 'sessions'), move('filesStaging', 'files'), tx.done])
-  // 直接返回本次提交的列表，调用方无需在替换成功后再发起可能失败的读取。
   return summaries
 }
 

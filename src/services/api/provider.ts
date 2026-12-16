@@ -60,11 +60,8 @@ export const fetchProviderModels = async (
   signal?: AbortSignal
 ): Promise<ModelOption[]> => {
   if (isBridgeMode()) {
-    const extensionId = useSettings.getState().bridgeExtensionId
-    if (!extensionId.trim()) {
-      throw new Error('missing extension id')
-    }
-    return listBridgeModels(extensionId, signal)
+    // 扩展 ID 留空时由 bridge 层通过 content-script relay 自动发现。
+    return listBridgeModels(useSettings.getState().bridgeExtensionId, signal)
   }
   return fetchRemoteModels(apiKey)
 }

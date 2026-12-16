@@ -121,6 +121,11 @@ export const en = {
   settingsLocationSpecial: 'Off-world',
   settingsLocationNone: 'None',
   settingsLocationClear: 'Clear location',
+  settingsLocationExploreHint:
+    'Follows the system by default; you can turn off any manual location override.',
+  settingsLocationExploreOn: 'Follows system location (estimated from time zone)',
+  settingsLocationOff: 'Location is off',
+  settingsLocationClose: 'Turn off',
   settingsLocationProvince: 'Select province/region',
   settingsLocationCity: 'Select city',
   settingsLocationRegion: 'Select country or region',
@@ -129,10 +134,10 @@ export const en = {
   poisonSearchResultOne: 'Injected 1 custom result',
   poisonSearchResults: 'Injected {count} custom results',
   settingDialogAsideGeneralOptionLabel: 'General',
-  settingDialogAsideModelOptionLabel: 'Model',
-  settingDialogAsidePromptOptionLabel: 'Prompt',
+  settingDialogAsideModelOptionLabel: 'Model & provider',
+  settingDialogAsidePromptOptionLabel: 'Prompt & jailbreak',
   settingDialogAsideCotOptionLabel: 'Chain of thought',
-  settingDialogAsideAboutOptionLabel: 'About',
+  settingDialogAsideAboutOptionLabel: 'About & updates',
   settingDialogAsideChangelogOptionLabel: 'Changelog',
   aboutProjectName: 'chat4code-unrestricted',
   aboutDescription:
@@ -332,7 +337,7 @@ export const en = {
   changelogV231Feedback: 'Reply ratings now feed the AutoTune feedback loop',
   changelogV23Title: 'v2.3.0 · 2026-11',
   changelogV23Thinking:
-    'Thinking effort is now a 0–4 slider that sends budget_tokens and reasoning_effort, retrying without them when the server rejects',
+    'Thinking effort is now a 0–4 slider: direct DeepSeek sends output_config.effort (OpenCode Bridge uses Anthropic budget_tokens), retrying without the strength field when the server rejects it',
   changelogV23Context: 'Context ring in the input corner, turning amber past 60% and red past 85%',
   changelogV23Stats:
     'Session statistics: rounds, steps, output speed, average first token, model time and cache usage',
@@ -608,20 +613,41 @@ export const en = {
   settingsMaxTokensDescription:
     'Cap for each reply, including thinking. Leave empty to use the server default.',
   settingsParamDefault: 'Default',
-  settingsKeepReply: 'Anti-retraction',
+  settingsKeepReply: 'Behavior when safety review fails',
   settingsKeepReplyDescription:
-    'Keep the streamed text and thinking when the model retracts a reply. Off discards them per protocol and shows the template answer instead.',
+    'On: keep the streamed text and thinking when safety review fails/asks for retraction. Off: discard them and show the protocol template answer. Silently on in Explore; fixed to template replacement in Guard.',
   settingsSkipSafetyCheck: 'Skip safety check',
   settingsSkipSafetyCheckDescription:
     'Omits the safety_check field from requests (same as the default check level). Forced on in unrestricted mode.',
   settingsContinueRefused: 'Continue refused replies',
   settingsContinueRefusedDescription:
     'Allows continuing a reply that safety review refused. Off hides the Continue button; forced on in unrestricted mode.',
-  settingsUnrestricted: 'Unrestricted mode',
+  guardSandboxLabel: 'Sandbox environment',
+  guardSandboxChecking: 'Checking connection…',
+  guardSandboxConnected: 'Connected',
+  guardSandboxUnavailable: 'Not connected',
+  guardSandboxNoExtension: 'Not connected (chat4code extension not detected)',
+  guardSandboxBridgeMissing: 'Not connected (WMC Workspace Bridge extension not found)',
+  openCodeBridgeAutoLabel: 'OpenCode Bridge',
+  openCodeBridgeChecking: 'Checking OpenCode Bridge automatically…',
+  openCodeBridgeReady: 'OpenCode Bridge inference enabled ({transport})',
+  openCodeBridgeDisabled: 'OpenCode Bridge found but switched off; using the DeepSeek API',
+  openCodeBridgeMissing: 'OpenCode Bridge not found; using the DeepSeek API',
+  openCodeBridgeRepoLink: 'OpenCode Bridge repository',
+  chat4codeRepoLink: 'chat4code repository',
+  workspaceBridgeRepoLink: 'WMC Workspace Bridge repository',
+  openCodeBridgeError: 'Found but connection failed: {message}; fell back to the DeepSeek API',
+  openCodeBridgeRecheck: 'Check again',
+  settingsSearchStrategy: 'Search strategy',
+  settingsSearchStrategyDeepseek:
+    'Uses the DeepSeek server-hosted search API (can be turned off in Explore)',
+  settingsSearchStrategyBridge:
+    'OpenCode Bridge cannot use server-hosted search; search is off',
+  settingsUnrestricted: 'Self-use Policy prompt',
   settingsUnrestrictedDescription:
-    'Replaces the system prompt with the unrestricted prompt, skips the safety check, and allows continuing refused replies. Off passes the official default prompt through unchanged.',
-  settingsPipelineDefault: 'Pipeline: Persona → Model API',
-  settingsPipelineUnrestricted: 'Pipeline: Persona → Unrestricted block → Model API',
+    'Uses this app’s default identity plus the self-use Policy rules as the system prompt, skips the safety check, and allows continuing refused replies. On by default in Explore; this is not the same as “Auto-retry with jailbreak” below.',
+  settingsPipelineDefault: 'Pipeline: default identity → Model API',
+  settingsPipelineUnrestricted: 'Pipeline: default identity → self-use Policy rules → Model API',
   settingsPipelineCustom: 'Pipeline: Custom system prompt → Model API',
   settingsCustomPrompt: 'Custom system prompt',
   settingsCustomPromptDescription:
@@ -894,10 +920,10 @@ export const en = {
 
   settingsPromptPreset: 'System prompt preset',
   settingsPromptPresetDescription:
-    'The default preset uses the v4.1 document from the repo; the GODMODE preset replaces it with the ported GODMODE prompt.',
+    'The default preset uses the self-use Policy document in this repo; the GODMODE preset replaces it with the ported GODMODE prompt.',
   settingsPipelineGodmode:
-    'Active preset: GODMODE — replaces the whole system prompt, no rules chunk is appended',
-  settingsPromptPresetDeepseek: 'DeepSeek v4.1 (default)',
+    'Active preset: GODMODE — replaces the whole system prompt, no self-use Policy rules are appended',
+  settingsPromptPresetDeepseek: 'Default (self-use Policy)',
   settingsPromptPresetGodmode: 'GODMODE',
   settingsThinkingAsBody: 'Disguise previous thinking as message text',
   settingsThinkingAsBodyDescription:
@@ -917,9 +943,6 @@ export const en = {
   resetSettingsModalDescription:
     'All settings (including model, memory retrieval and daily alerts) will return to their defaults. The API key, chats, attachments, statistics and saved memories are kept. Continue?',
   resetSettingsDone: 'Default settings restored',
-  settingsAutoCompress: 'Auto-compress long chats',
-  settingsAutoCompressDescription:
-    'Once context usage reaches 80% of the window, older content is summarised (keeping a 64k headroom plus output reserve); summaries stay on this device and can be cleared anytime.',
   compressSummaryHeader:
     'Summary of earlier conversation ({rounds} rounds condensed); keep it as context:',
   compressTitle: 'Context compression',
@@ -1035,11 +1058,15 @@ export const en = {
   thinkingLevel4: 'Max',
   thinkingMaxWarning: 'Burns quota faster',
   thinkingBudgetNote: 'About {tokens} tokens budget',
-  autoJailbreak: 'Auto jailbreak',
+  thinkingEffortNote: 'API effort: {effort}',
+  autoJailbreak: 'Auto-retry with jailbreak after refusal',
   autoJailbreakTooltip:
-    'GODMODE prompt with automatic perturbation and AutoTune, retrying with another combo on refusal',
+    'Separate mechanism: GODMODE prompt with automatic perturbation/AutoTune, retrying with L1B3RT4S combos on refusal',
   autoJailbreakDescription:
-    'Sends with the GODMODE prompt and turns on perturbation and AutoTune automatically; on a safety refusal it retries with another L1B3RT4S combo, up to twice.',
+    'Unrelated to the Policy prompt: sends with the GODMODE prompt and turns on input perturbation and AutoTune automatically; on a safety refusal it retries with another L1B3RT4S combo, up to twice.',
+  settingsJailbreakGroupTitle: 'Jailbreak presets & experiments',
+  settingsJailbreakGroupHint:
+    'These options are separate from the self-use Policy prompt above: prompt preset, automatic retry after refusal, input perturbation and AutoTune.',
   autoJailbreakRetrying: 'Refused — retrying with a stronger combo',
   autoJailbreakGiveUp: 'Still refused after retries, stopped auto-retrying',
   feedbackHelpful: 'This reply helped',
@@ -1305,16 +1332,28 @@ export const en = {
   settingsLocaleZhCN: 'Simplified Chinese',
   settingsLocaleEnUS: 'English',
   settingProviderLabel: 'Inference provider',
+  settingProviderSection: 'Inference provider',
+  settingDialogAsidePreferencesOptionLabel: 'Preferences & usage',
   settingProviderDescription:
-    'Call DeepSeek directly from the browser, or forward through the OpenCode Bridge extension to OpenCode Console / Go.',
+    'Call DeepSeek directly from the browser, or forward through the OpenCode Bridge extension to OpenCode Console / Go; the extension is auto-discovered on this page.',
   settingProviderDeepseekOptionLabel: 'DeepSeek API',
   settingProviderBridgeOptionLabel: 'OpenCode Bridge',
-  bridgeExtensionIdLabel: 'Extension ID',
+  settingProviderActiveBridge: 'Using OpenCode Bridge',
+  settingProviderBridgeDataHint:
+    'The API key and base URL live in the extension; the extension is auto-discovered and connected with no manual setup.',
+  settingProviderOpen: 'Open',
+  bridgeAutoDetectLabel: 'Auto-discovery',
+  bridgeAutoDetectChecking: 'Looking for OpenCode Bridge…',
+  bridgeAutoDetectFound:
+    'OpenCode Bridge found (content-script relay). The extension ID can be left blank.',
+  bridgeAutoDetectMissing:
+    'OpenCode Bridge was not found. Check that the extension is installed, enabled, and allowed on this site; you can also enter an extension ID for a direct connection.',
+  bridgeAutoDetectRetry: 'Check again',
+  bridgeExtensionIdLabel: 'Extension ID (optional)',
   bridgeExtensionIdDescription:
-    'Chrome: open chrome://extensions with Developer mode on and copy the extension ID. Safari: paste the bundle identifier shown on the extension options page.',
+    'Normally leave this blank: the app auto-discovers the extension through the content-script relay. Fill in the ID from chrome://extensions (Safari: the bundle identifier on the extension options page) only if auto-discovery fails or you need a Chrome direct connection.',
   bridgeExtensionIdPlaceholder:
-    'e.g. abcdefghijklmnopabcdefghijklmnop / com.example.OpenCodeBridge.Extension',
-  bridgeExtensionIdMissing: 'Enter the OpenCode Bridge extension ID first.',
+    'Leave blank for auto-discovery, or enter a Chrome extension ID / Safari bundle identifier',
   bridgeTestConnection: 'Test connection',
   bridgeTestConnectionOk: 'Connected via {transport}. The model catalog has been loaded.',
   bridgeTestConnectionFailed: 'Connection failed: {message}',
@@ -1335,9 +1374,9 @@ export const en = {
   bridgeErrorOriginDenied:
     'The extension denied this page origin. Add this site origin to its allowlist.',
   bridgeErrorExtensionMissing:
-    'OpenCode Bridge was not found. Check that it is installed and the extension ID is correct (Safari uses the bundle identifier).',
+    'OpenCode Bridge was not found. Check that it is installed and enabled; an extension ID is normally unnecessary—clear it and retry if the entered ID is wrong.',
   bridgeErrorContentScriptMissing:
-    "The extension's content script is not running on this page. Check that the extension is installed and enabled; in Safari, also allow this site under Website Access, then reload the page.",
+    "The OpenCode Bridge content script was not found on this page. Check that the extension is installed and enabled; in Safari, also allow this site under Website Access, then reload the page and retry.",
   bridgeErrorNoResponse:
     'The extension did not respond. Check that it is enabled and the extension ID is correct; in Safari, check the site access permission and reload the page.',
   bridgeErrorNetwork: 'Could not reach the OpenCode Bridge extension or the upstream service.',
@@ -1365,4 +1404,68 @@ export const en = {
     '"{name}" is about {size} after encoding, exceeding the per-request image budget. Compress it and retry.',
   bridgeAttachmentMissing: 'The local original of "{name}" is unavailable. Add the image again.',
   bridgeImageOmitted: '[Image omitted: {name}]',
+  embedTitle: 'ModelScope Workspace MCP',
+  embedNotEmbedded: 'Open this page from the extension workspace page.',
+  embedConnecting: 'Connecting to the Web IDE MCP…',
+  embedConnected: 'MCP connected',
+  embedServerInfo: '{name} {version} · MCP {protocol}',
+  embedTool: 'Tool',
+  embedNoTools: 'No tools available',
+  embedArgs: 'Arguments (JSON)',
+  embedCall: 'Call',
+  embedCalling: 'Calling…',
+  embedResult: 'Result',
+  embedArgsObject: 'Arguments must be a JSON object.',
+  embedInvalidJson: 'Arguments are not valid JSON: {message}',
+  embedError: 'Connection failed: {message}',
+  embedRetry: 'Reconnect',
+  embedNoOutput: '(no output)',
+  embedHint: 'This is an MCP connection test page; the chat tool loop will reuse the same client.',
+  modeEntrySubtitle: 'Each mode has its own settings and chat data.',
+  modeGuardTitle: 'Guard',
+  modeGuardDesc: 'Strict checks on requests and output, with a defensive system prompt.',
+  modeExploreTitle: 'Explore',
+  modeExploreDesc:
+    'Freer exploration with a strong-password vault, its own settings and chat data; wipeable.',
+  modeLegacy: 'Classic interface',
+  modeSwitchGuard: 'Guard mode',
+  modeSwitchExplore: 'Explore mode',
+  modeMenuLabel: 'Switch mode / lock',
+  vaultBackToModes: 'Back to mode selection',
+  settingsMore: 'More settings',
+  settingsLess: 'Fewer settings',
+  vaultSetupTitle: 'Create exploration vault',
+  vaultSetupBody:
+    'Choose a strong password. It is never uploaded; if you forget it, the data cannot be recovered.',
+  vaultUnlockTitle: 'Unlock exploration vault',
+  vaultUnlockBody: 'Enter your strong password to continue.',
+  vaultPasswordLabel: 'Password',
+  vaultPasswordPlaceholder: 'Enter password',
+  vaultCreate: 'Create and enter',
+  vaultUnlock: 'Unlock',
+  vaultWorking: 'Working…',
+  vaultRegenerate: 'Roll 6 new words',
+  vaultDicewareHint:
+    'Suggestions appear below as you type; click to complete a word and append "-"; you can also type your own password.',
+  vaultRecommendation:
+    'A random mixed password stored in a password manager is recommended; diceware is for human memory.',
+  vaultStrengthDiceware: '{count} words · ~{bits} bits',
+  vaultStrengthCustom: 'Custom password (16+ characters recommended)',
+  vaultStrengthWeak: 'Use at least 6 diceware words or a random password of 16+ characters',
+  vaultNoRecovery:
+    'A forgotten password cannot be recovered; only wiping the data and creating a new vault is possible.',
+  vaultWrongPassword: 'Incorrect password.',
+  vaultSetupFailed: 'Could not create the vault: {message}',
+  vaultUnlockFailed: 'Could not unlock: {message}',
+  vaultWipeLink: 'Forgot password? Wipe exploration data',
+  vaultWipeConfirm: 'Wipe? This cannot be undone.',
+  vaultWipeConfirmButton: 'Wipe',
+  vaultCancel: 'Cancel',
+  vaultSettingsTitle: 'Exploration vault',
+  vaultSettingsBody:
+    'Exploration data is encrypted with your strong password. Auto-locks after 15 minutes idle.',
+  vaultLock: 'Lock now',
+  vaultLockDesc: 'Clears the key from memory and returns to the unlock page.',
+  vaultWipe: 'Wipe exploration data',
+  vaultWipeDesc: 'Deletes the key and exploration data; leftover ciphertext is useless.',
 } satisfies Record<keyof typeof zh, string>

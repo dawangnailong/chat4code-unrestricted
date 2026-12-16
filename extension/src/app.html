@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>chat4code Workspace</title>
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <div id="chrome" class="chrome" hidden>
+      <span id="status" class="status" role="status" data-ok="false">正在加载应用…</span>
+      <span id="version" class="version"></span>
+      <button id="settings-toggle" class="link" type="button">设置</button>
+    </div>
+
+    <iframe id="app" title="chat4code" allow="clipboard-read; clipboard-write" hidden></iframe>
+
+    <div id="setup" class="setup" hidden>
+      <form id="setup-form" class="setup-card">
+        <h1>连接 Web IDE MCP</h1>
+        <p class="lead">
+          先安装并启用 <code>modelscope-workspace-bridge</code>，并保持
+          <code>modelscope.cn/code/workspace</code> 标签页打开。
+        </p>
+
+        <label for="serverId">MCP 扩展 ID</label>
+        <input id="serverId" name="serverId" type="text" spellcheck="false" autocomplete="off" />
+        <p class="hint">
+          Chrome 从 workspace-bridge 弹窗复制扩展 ID；Firefox 默认
+          <code>wmc-workspace-bridge@local</code>。
+        </p>
+
+        <details class="advanced">
+          <summary>聊天页面地址（本地开发用）</summary>
+          <label for="appUrl">应用地址</label>
+          <input id="appUrl" name="appUrl" type="url" spellcheck="false" autocomplete="off" />
+          <p class="hint">默认打开守护模式。本地开发示例：<code>http://localhost:8090/?mode=guard</code></p>
+        </details>
+
+        <p id="setup-error" class="error" role="alert"></p>
+        <button class="primary" type="submit">保存并连接</button>
+        <button id="setup-close" class="secondary" type="button">取消</button>
+        <p class="hint">
+          聊天应用固定由本扩展页用 iframe 承载（顶层 URL 是 chrome-extension://，内层才是 GitHub Pages / localhost），这样 MCP 消息才能以扩展页身份发出；本插件没有后台 worker，也不申请 host 权限。
+        </p>
+      </form>
+    </div>
+
+    <script src="app.js"></script>
+  </body>
+</html>
