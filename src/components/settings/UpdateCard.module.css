@@ -51,7 +51,7 @@
   line-height: 18px;
 }
 
-/* 下载链接做成胶囊按钮，APK 里走系统浏览器 */
+/* 下载链接做成胶囊按钮 */
 .download {
   display: inline-flex;
   align-self: flex-start;
