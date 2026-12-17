@@ -402,11 +402,8 @@ export const en = {
   updateAvailable: 'New version v{version} is available',
   updateDownload: 'Download',
   updateFailed: 'Check failed: {reason}',
-  updateAndroidHint:
-    'On Android download the APK and install it over the current app; settings and chats stay',
   updateNotes: 'Release notes',
   updatePublishedAt: 'Published {date}',
-  workspacePersistNative: 'App storage (managed by Android; not cleared with browser data)',
   workspacePersistGranted: 'granted (the browser will not evict it automatically)',
   workspacePersistNotGranted: 'not granted (may be evicted when space runs low)',
   workspacePersistUnsupported: 'unsupported',
@@ -474,8 +471,6 @@ export const en = {
     'Browser local storage is full: clear some files, or switch to the OPFS file system for much more room',
   workspaceLimitsDynamic: 'Limits: {file} per file, {total} total',
   workspaceLimitsQuota: 'Derived from the browser quota of {quota}, using up to {percent}%',
-  workspaceLimitsNative:
-    'Derived from the app quota of {quota}, using up to {percent}% (app storage on Android)',
   workspaceLimitsLocal:
     'Browser local storage cannot be expanded (typically 5–10 MB); switch to OPFS for more room',
   workspaceQuotaRefresh: 'Refresh capacity',
@@ -641,8 +636,7 @@ export const en = {
   settingsSearchStrategy: 'Search strategy',
   settingsSearchStrategyDeepseek:
     'Uses the DeepSeek server-hosted search API (can be turned off in Explore)',
-  settingsSearchStrategyBridge:
-    'OpenCode Bridge cannot use server-hosted search; search is off',
+  settingsSearchStrategyBridge: 'OpenCode Bridge cannot use server-hosted search; search is off',
   settingsUnrestricted: 'Self-use Policy prompt',
   settingsUnrestrictedDescription:
     'Uses this app’s default identity plus the self-use Policy rules as the system prompt, skips the safety check, and allows continuing refused replies. On by default in Explore; this is not the same as “Auto-retry with jailbreak” below.',
@@ -1376,7 +1370,7 @@ export const en = {
   bridgeErrorExtensionMissing:
     'OpenCode Bridge was not found. Check that it is installed and enabled; an extension ID is normally unnecessary—clear it and retry if the entered ID is wrong.',
   bridgeErrorContentScriptMissing:
-    "The OpenCode Bridge content script was not found on this page. Check that the extension is installed and enabled; in Safari, also allow this site under Website Access, then reload the page and retry.",
+    'The OpenCode Bridge content script was not found on this page. Check that the extension is installed and enabled; in Safari, also allow this site under Website Access, then reload the page and retry.',
   bridgeErrorNoResponse:
     'The extension did not respond. Check that it is enabled and the extension ID is correct; in Safari, check the site access permission and reload the page.',
   bridgeErrorNetwork: 'Could not reach the OpenCode Bridge extension or the upstream service.',

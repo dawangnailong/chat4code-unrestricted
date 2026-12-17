@@ -15,7 +15,7 @@ MCP server 见 <https://github.com/dawangnailong/modelscope-workspace-bridge>（
 
 | 文件 | 作用 |
 | --- | --- |
-| `manifest.chrome.json` / `manifest.firefox.json` | MV3 manifest：无 `background`/service worker；`permissions: ["management"]`；`content_scripts` 匹配聊天站点；`web_accessible_resources` 暴露 `src/relay.html` / `src/relay.js` |
+| `manifest.json`（Firefox）/ `manifest.chrome.json`（Chrome） | MV3 manifest：无 `background`/service worker；`permissions: ["management"]`；`content_scripts` 匹配聊天站点；`web_accessible_resources` 暴露 `src/relay.html` / `src/relay.js`。`manifest.json` 让 Firefox 可直接把 `extension/` 当作临时附加组件载入 |
 | `src/popup.html` / `popup.js` / `popup.css` | 入口：打开普通聊天工作区页 / 打开 ModelScope Code Workspace；折叠的“应用地址（本地开发用）” |
 | `src/content.js` | 仅在匹配站点且检测到 `<meta name="chat4code-app">` 标记后注入隐藏中继 iframe |
 | `src/relay.html` / `src/relay.js` | 扩展同源中继：校验页面来源、自动发现并 ping workspace-bridge、转发 JSON-RPC |
@@ -26,32 +26,35 @@ MCP server 见 <https://github.com/dawangnailong/modelscope-workspace-bridge>（
 ## 消息路径
 
 1. 弹窗“打开聊天工作区”打开普通站点页面（默认 `https://dawangnailong.github.io/chat4code-unrestricted/?mode=guard`）。
-2. content script 发现 `<meta name="chat4code-app" content="1">` 后，注入隐藏的 `chrome-extension://…/src/relay.html` iframe。
+2. content script 发现 `<meta name="chat4code-app" content="1">` 后，注入隐藏的扩展源 `src/relay.html` iframe（Chrome `chrome-extension://…`，Firefox `moz-extension://…`）。
 3. 应用探测到 `#chat4code-relay-frame`，向中继发 `hello`；中继从 `management.getAll()` 找到名为 `WMC Workspace Bridge` 的扩展并 ping，随后回 `ready { capabilities: { mcp: true } }` 或 `{ mcp: false, reason: 'bridge-missing' }`。
 4. 应用的 JSON-RPC 请求经 `postMessage` 交给中继；中继用 `runtime.sendMessage(serverExtensionId, message)` 调用 workspace-bridge，再把响应返回页面。
 5. workspace-bridge 把任务派发到打开的 Code Workspace 标签页，执行后沿原路返回。
 
 ## 加载
 
-先装好 `modelscope-workspace-bridge` 扩展（Chrome 开发者模式加载已解压；Firefox 用它仓库里的 `manifest.firefox.json`），打开 `https://www.modelscope.cn/code/workspace` 并保持标签页打开。
+先装好 `modelscope-workspace-bridge` 扩展（Chrome 开发者模式加载已解压；Firefox 按它仓库的说明准备 Firefox manifest），打开 `https://www.modelscope.cn/code/workspace` 并保持标签页打开。
 
-然后构建本插件：
+构建本插件的 Chrome / Firefox 两个产物：
 
 ```bash
 npm run build:extension
 ```
 
+输出 `build/extension-chrome/manifest.json` 与 `build/extension-firefox/manifest.json`。
+
 Chrome：
 
-1. `chrome://extensions` → 开发者模式 → 加载已解压的扩展程序 → 选 `build/extension-chrome`。更新后需在扩展卡片点“重新加载”（版本应为 v0.4.0，弹窗显示版本）。
+1. `chrome://extensions` → 开发者模式 → 加载已解压的扩展程序 → 选 `build/extension-chrome`（目录根有生成的 `manifest.json`）。更新后需在扩展卡片点“重新加载”（版本应为 v0.4.0，弹窗显示版本）。
 2. 点插件图标 → “打开聊天工作区”。它打开的是普通站点页面，不是 `chrome-extension://` 页；不再看到扩展顶部栏，聊天数据保存在站点域名下。
 3. 无需填写 MCP 扩展 ID；安装并启用 `WMC Workspace Bridge` 后，聊天页会在设置中把沙盒环境显示为“已连接”。
 4. 本地开发：弹窗展开“应用地址（本地开发用）”，填 `http://localhost:8090/?mode=guard` 保存，再点“打开聊天工作区”。线上 GitHub Pages 只有 push 后才更新，本地验证请用这个地址。
 
 Firefox：
 
-1. `about:debugging#/runtime/this-firefox` → 临时载入附加组件 → 选 `build/extension-firefox/manifest.json`。
-2. 中继优先用 `management.getAll()` 按名称查找（部分 Firefox 版本可能不在扩展页返回全部附加组件），失败时使用固定 ID `wmc-workspace-bridge@local` 兜底。
+1. `about:debugging#/runtime/this-firefox` → 临时载入附加组件 → 选 `build/extension-firefox/manifest.json`。也可以直接载入源码目录里的 `extension/manifest.json`（该文件就是 Firefox manifest）。
+2. 如果报 **doesn't contain a valid manifest**，通常是选错了路径：Firefox 要求所选目录或文件的父目录根部有名为 `manifest.json` 的文件。不要选仓库根目录、`extension/` 里的其他文件，也不要选不存在的 `manifest.firefox.json`（已更名为 `manifest.json`）；改选上面的 `build/extension-firefox/manifest.json` 或 `extension/manifest.json` 即可。临时附加组件在 Firefox 重启后需重新载入。
+3. 中继优先用 `management.getAll()` 按名称查找（部分 Firefox 版本可能不在扩展页返回全部附加组件），失败时使用固定 ID `wmc-workspace-bridge@local` 兜底。
 
 ## 配置
 

@@ -2,7 +2,7 @@
  * 更新检测：读取当前版本（构建时注入的 meta），向 GitHub Releases 要最新版本。
  *
  * 只用公开的 `releases/latest` 接口，不带 token、不上传任何数据；失败时抛错由
- * 界面显示原因。安卓端下载页同时给出 APK 直链（有产物时）与 Release 页面。
+ * 界面显示原因。
  */
 
 const REPO = 'dawangnailong/chat4code-unrestricted'
@@ -13,10 +13,8 @@ export type UpdateInfo = {
   current: string
   latest: string
   hasUpdate: boolean
-  /** 打开发布页（安卓端会跳到系统浏览器） */
+  /** 打开发布页 */
   pageUrl: string
-  /** Release 里第一个 .apk 的下载地址（没有则为空） */
-  apkUrl: string
   publishedAt?: string
   notes?: string
 }
@@ -24,10 +22,6 @@ export type UpdateInfo = {
 /** 构建时注入的版本号 */
 export const currentVersion = (): string =>
   document.querySelector('meta[name="application-version"]')?.getAttribute('content') ?? '0.0.0'
-
-/** 是否运行在 Android 壳里（本地服务注入的 meta） */
-export const isAndroidApp = (): boolean =>
-  Boolean(document.querySelector('meta[name="nanovm-app"]'))
 
 /** 比较 x.y.z：返回 1 表示 a 比 b 新 */
 const compareVersion = (a: string, b: string): number => {
@@ -53,7 +47,6 @@ type ReleasePayload = {
   html_url?: string
   published_at?: string
   body?: string
-  assets?: { name?: string; browser_download_url?: string }[]
 }
 
 export const checkForUpdate = async (signal?: AbortSignal): Promise<UpdateInfo> => {
@@ -68,15 +61,11 @@ export const checkForUpdate = async (signal?: AbortSignal): Promise<UpdateInfo> 
   }
   const payload = (await response.json()) as ReleasePayload
   const latest = (payload.tag_name ?? '').replace(/^v/i, '') || current
-  const apk = (payload.assets ?? []).find((asset) =>
-    (asset.name ?? '').toLowerCase().endsWith('.apk')
-  )
   return {
     current,
     latest,
     hasUpdate: compareVersion(latest, current) > 0,
     pageUrl: payload.html_url || RELEASES_URL,
-    apkUrl: apk?.browser_download_url ?? '',
     publishedAt: payload.published_at,
     notes: payload.body ?? '',
   }

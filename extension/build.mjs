@@ -6,7 +6,8 @@ const root = path.dirname(fileURLToPath(import.meta.url))
 const outputRoot = path.resolve(root, '../build')
 const targets = [
   { name: 'chrome', manifest: 'manifest.chrome.json' },
-  { name: 'firefox', manifest: 'manifest.firefox.json' },
+  // 源码里的 manifest.json 是 Firefox 版本，可直接在 about:debugging 载入 extension/ 目录
+  { name: 'firefox', manifest: 'manifest.json' },
 ]
 
 for (const target of targets) {
@@ -25,5 +26,5 @@ for (const target of targets) {
 
 console.log('Extension builds:')
 for (const target of targets) {
-  console.log(`  build/extension-${target.name}`)
+  console.log(`  build/extension-${target.name}/manifest.json`)
 }

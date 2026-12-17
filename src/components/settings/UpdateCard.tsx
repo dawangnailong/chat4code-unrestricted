@@ -1,12 +1,7 @@
 import { useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { Button } from '../base/Button.js'
-import {
-  checkForUpdate,
-  currentVersion,
-  isAndroidApp,
-  type UpdateInfo,
-} from '../../services/update.js'
+import { checkForUpdate, currentVersion, type UpdateInfo } from '../../services/update.js'
 import { useSettings } from '../../services/settings.js'
 import styles from './UpdateCard.module.css'
 
@@ -22,8 +17,7 @@ const formatDate = (iso: string, locale: string): string => {
 /**
  * 设置 → 关于 里的「检查更新」卡片。
  *
- * 点一下向 GitHub Releases 要最新版本：已是最新 / 有新版本（安卓端额外给 APK 直链，
- * 用普通链接打开，APK 里会交给系统浏览器）/ 失败三种结果都在卡片内展示。
+ * 点一下向 GitHub Releases 要最新版本：已是最新 / 有新版本 / 失败三种结果都在卡片内展示。
  */
 export const UpdateCard = () => {
   const t = useTranslate()
@@ -46,8 +40,7 @@ export const UpdateCard = () => {
   }
 
   const notes = info?.notes?.trim() ?? ''
-  // 优先给 APK 直链，没有产物就退回 Release 页面
-  const downloadUrl = info ? info.apkUrl || info.pageUrl : ''
+  const downloadUrl = info?.pageUrl ?? ''
 
   return (
     <div className={styles.card} data-section="update">
@@ -70,12 +63,9 @@ export const UpdateCard = () => {
             {info.hasUpdate ? t('updateAvailable', { version: info.latest }) : t('updateLatest')}
           </div>
           {info.hasUpdate ? (
-            <>
-              {isAndroidApp() ? <div className={styles.hint}>{t('updateAndroidHint')}</div> : null}
-              <a className={styles.download} href={downloadUrl} target="_blank" rel="noreferrer">
-                {t('updateDownload')}
-              </a>
-            </>
+            <a className={styles.download} href={downloadUrl} target="_blank" rel="noreferrer">
+              {t('updateDownload')}
+            </a>
           ) : null}
           {info.publishedAt ? (
             <div className={styles.meta}>
