@@ -80,17 +80,24 @@
 
 具体界面形态我们还没有答案。一个并不成立的方向是“打开就是聊天、人设提示词记忆费用提醒在后台工作、能力进设置、入口守恒”：把问题当成了“功能放在哪里”，而我们不满意的地方不是功能的展开和折叠隐藏。chat4code 服务应该是什么样，我们还在想。
 
-## 3. Agent 能力是下一步（规划中）
+## 3. Agent 能力：工作区 MCP 工具循环
 
-> 状态：规划中，尚未落实。下面写的是方向，不是现有功能。
+OpenCode Bridge 已经让浏览器接入 OpenCode Console/Go 推理，聊天可以使用编程模型。chat4code 的 agent 能力保持在“聊天优先、能力有限”：不把聊天页改成 IDE，也不是完整 coding agent。
 
-OpenCode Bridge 已经让浏览器接入 OpenCode Console/Go 推理，聊天可以使用编程模型。下一步，chat4code 打算加入一定的 agent 能力；具体形态待定，原则是聊天优先、能力有限，不是把聊天页改成 IDE，也不是完整 coding agent。
+守护 / 探索模式的聊天已接入工作区 MCP 工具循环（经典界面 `?legacy=1` 保持纯聊天）：
 
-和第 2 点一样：agent 应该服务于聊天体验，在后台多步完成任务，而不是在界面上加一个 Agent 面板/手术台。能力放进循环，不放进按钮。
+- 沙盒已连接时，本轮请求会带上 `modelscope-workspace-bridge` 的客户端工具定义（读写文件、搜索、应用补丁、执行终端命令）；模型返回 `tool_use` 时由页面顺序执行，并把对应 `tool_result` 回传，最多 8 轮工具往返。
+- 每个用户回合只构建一次初始请求；工具往返期间只在内存里维护临时 append-only transcript（原始 assistant 内容块 + 对应工具结果），不从界面消息反推进行中的续写。
+- 回合结束后只把最终回答写回既有 `AssistantMessage` 消息模型；工具调用与中间内容不进入消息列表，也不进入下一轮历史上下文。
+- 完整工具历史单独存进 IndexedDB 的 `toolRuns` 存储（不放进 `Session.messages`、不随历史归档导出）：仅发生过客户端工具调用的回合会记录，包含每轮原始 assistant 内容块（正文、带签名的思考、`tool_use`）、工具调用参数与 `tool_result`。探索模式随 Vault 加密；删除会话或整体替换历史时一并清理。
+- 开发者可在浏览器控制台查看：`await window.__chat4codeListToolTraces()`（可选传 sessionId）、`await window.__chat4codeLoadToolTrace(replyId)`、`copy(await window.__chat4codeExportToolTracesJson())`；探索模式解锁进入 App 后可用。
+- 工具调用、续写（继续生成）与普通请求共用同一套 thinking 参数；沙盒未连接时自动退回普通聊天。
+
+agent 服务于聊天体验，在后台多步完成任务，而不是在界面上加一个 Agent 面板/手术台。能力放进循环，不放进按钮。
 
 参考：[opencode-bridge](https://github.com/dawangnailong/opencode-bridge)、[OpenCode 文档](https://opencode.ai/docs/console/go)、[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（agent harness 的参照；本项目尚未实现同等能力）。
 
-当前原型：`extension/` 是纯插件、无 service worker 的 Workspace MCP 客户端。v0.4.0 起弹窗直接打开**普通站点**上的 chat4code（数据留在聊天域名自己的存储，不再有扩展页顶部栏或两份数据）；页面 `<meta name="chat4code-app">` 标记被 content script 发现后自动注入隐藏的扩展同源中继 iframe。中继用 `management` 权限按名称自动发现 `modelscope-workspace-bridge`（WMC Workspace Bridge）并 ping，无需手填 MCP 扩展 ID；页面仍只通过 postMessage 与中继通信，由中继以扩展身份调用 ModelScope Code Workspace 的 Web IDE MCP（读写文件、搜索、应用补丁、执行终端命令）。旧扩展页 `src/app.html` 仅作诊断/兼容保留。`npm run build:extension` 后按 `extension/README.md` 加载；聊天里的工具循环尚未接入。
+当前原型：`extension/` 是纯插件、无 service worker 的 Workspace MCP 客户端。v0.4.0 起弹窗直接打开**普通站点**上的 chat4code（数据留在聊天域名自己的存储，不再有扩展页顶部栏或两份数据）；页面 `<meta name="chat4code-app">` 标记被 content script 发现后自动注入隐藏的扩展同源中继 iframe。中继用 `management` 权限按名称自动发现 `modelscope-workspace-bridge`（WMC Workspace Bridge）并 ping，无需手填 MCP 扩展 ID；页面仍只通过 postMessage 与中继通信，由中继以扩展身份调用 ModelScope Code Workspace 的 Web IDE MCP（读写文件、搜索、应用补丁、执行终端命令）。旧扩展页 `src/app.html` 仅作诊断/兼容保留。`npm run build:extension` 后按 `extension/README.md` 加载；守护/探索聊天里的工具循环复用同一个 MCP 客户端。
 
 ## 模式与数据隔离
 
@@ -100,8 +107,8 @@ OpenCode Bridge 已经让浏览器接入 OpenCode Console/Go 推理，聊天可�
 - 定位开关：`locationEnabled` 默认开启；守护固定开启，探索可在“更多设置”关闭（与搜索策略相同的 SettingCell+Switch 样式）。开启且没有手动位置时，`latest_reminder` 用系统时区城市名作为位置；关闭则省略位置字段；经典界面保持原手工位置行为。
 - 守护/探索共用同一个最小设置面板：OpenCode Bridge 自动检查、DeepSeek API Key 输入、沙盒环境连接状态。守护没有“更多设置”；语言与主题跟随系统；安全审核每轮请求与输出都生效，不通过时按协议替换为模板答复；“不替换默认答案”固定关闭。DeepSeek 直连时服务端搜索常开，OpenCode 时关闭，无手动开关。API Key 的跳转授权/扫码登录（仿 deepseek-harness）尚未实现，目前仍是手动录入。
 - 探索模式复用上述设置，并额外有“更多设置”，只包含两项开关：定位（默认开启，跟随系统时区估算城市；可关闭；守护固定开启且无设置）与搜索策略（两边默认 DeepSeek 源使用 DeepSeek 搜索 API；OpenCode Bridge 无法使用服务器托管搜索固定关闭；探索模式可手动关闭 DeepSeek 搜索）。提示词/越狱等不再有独立设置页，自用 Policy 仍作为探索默认系统提示词静默生效。
-- 思考默认开启：守护/探索默认标准档（level 2），不再像之前那样完全关闭；经典界面仍沿用原滑轨。直连 DeepSeek 的 Anthropic 兼容接口按官方现行文档发送 `thinking: {type}` + `output_config.effort`（不再发送文档未定义的 `budget_tokens`/`reasoning_effort`；2 档 `medium` 由官方映射为 `high`）；经 OpenCode Bridge 时仍附带 Anthropic 标准的 `thinking.budget_tokens`，Bridge 不透传 `output_config`。服务端返回 400 不认识强度字段时自动降级重试。Agent loop 尚未接入，接入时每次模型调用（含工具规划）都会复用同一套 thinking 参数。
-- 守护模式后续还要接入 Agent，不会完全收敛成 chat-demo 的两栏；沙盒状态自动探测已改为普通页面 + 标记自动发现：content script 在 GitHub Pages / localhost 页面发现 `<meta name="chat4code-app" content="1">` 标记后注入隐藏的扩展同源中继 iframe（`web_accessible_resources`），应用通过 postMessage 向中继握手；中继用 `management` 权限列出已启用扩展、按名称发现 `WMC Workspace Bridge` 并 ping 验证，Firefox 另用固定 ID `wmc-workspace-bridge@local` 兜底；状态分为已连接 / 未发现 WMC Workspace Bridge 扩展 / 未检测到 chat4code 扩展 / 未连接。扩展弹窗“打开聊天工作区”打开普通站点 URL（默认 GitHub Pages；本地开发在弹窗折叠项改 `http://localhost:8090/?mode=guard`）；旧扩展页 iframe 通道保留作诊断，正常使用不经过它。workspace-bridge 仍只接受扩展源发送者，content script 不能直接调用，因此由扩展中继 iframe 转发。
+- 思考默认开启：守护/探索默认标准档（level 2），不再像之前那样完全关闭；经典界面仍沿用原滑轨。直连 DeepSeek 的 Anthropic 兼容接口按官方现行文档发送 `thinking: {type}` + `output_config.effort`（不再发送文档未定义的 `budget_tokens`/`reasoning_effort`；2 档 `medium` 由官方映射为 `high`）；经 OpenCode Bridge 时仍附带 Anthropic 标准的 `thinking.budget_tokens`，Bridge 不透传 `output_config`。服务端返回 400 不认识强度字段时自动降级重试。每个模型调用（含工具规划轮）都复用同一套 thinking 参数。
+- 守护/探索模式已接入 Agent 工具循环；沙盒状态自动探测已改为普通页面 + 标记自动发现：content script 在 GitHub Pages / localhost 页面发现 `<meta name="chat4code-app" content="1">` 标记后注入隐藏的扩展同源中继 iframe（`web_accessible_resources`），应用通过 postMessage 向中继握手；中继用 `management` 权限列出已启用扩展、按名称发现 `WMC Workspace Bridge` 并 ping 验证，Firefox 另用固定 ID `wmc-workspace-bridge@local` 兜底；状态分为已连接 / 未发现 WMC Workspace Bridge 扩展 / 未检测到 chat4code 扩展 / 未连接。扩展弹窗“打开聊天工作区”打开普通站点 URL（默认 GitHub Pages；本地开发在弹窗折叠项改 `http://localhost:8090/?mode=guard`）；旧扩展页 iframe 通道保留作诊断，正常使用不经过它。workspace-bridge 仍只接受扩展源发送者，content script 不能直接调用，因此由扩展中继 iframe 转发。
 - 探索模式默认开启「自用 Policy 提示词」，新会话默认使用自用 Policy 系统提示词；上游默认注入已改写：探索为 chat4code 探索身份 + Policy，守护为防御性提示词，经典界面保留上游默认。旧探索 Vault 解锁时会迁移默认值。探索静默开启“不替换为默认答案”和“关闭安全审核”，不暴露该页；“拒绝后自动越狱重试”仅经典界面保留。
 - 已移除/隐藏：跨会话记忆与网状记忆库（功能不再注入）、用量统计（入口与记录不再写入）、搜索投毒、附件投毒、工作区、自动压缩（含设置与后台触发）、模型与推理设置页、聊天记录导入导出（守护/探索不显示）、探索的通用/数据/提示词/关于设置页。
 - 附件限制沿用 `deepseek-ai/chat-demo` 的硬编码规则（单文件 64/32 MB、单会话 50 个、扩展名白名单），不再提供设置页；桥接内联图片固定默认 4 张。
@@ -125,7 +132,7 @@ OpenCode Bridge 已经让浏览器接入 OpenCode Console/Go 推理，聊天可�
 
 - 这是客户端：服务端的安全审核、模型对齐与撤回无法被客户端取消；`unrestricted` 是请求可配置，不是服务端无限制。
 - Bridge 模式只发标准 Anthropic Messages，DeepSeek 专属字段会被剥离；文档附件、语音、服务端搜索与实验台在该模式不可用。
-- Agent 能力尚未实现；文中标注“规划中”的内容不是现有功能。Web IDE MCP 通路已能通过普通页面标记自动发现 + 中继 iframe（以及旧扩展页/`?embed=1` 测试页）验证，但聊天工具循环还未接入；需要安装并启用 `modelscope-workspace-bridge`，并保持 ModelScope Code Workspace 标签页打开。
+- Agent 工具循环只在守护/探索模式接入，经典界面不启用；需要安装并启用 `modelscope-workspace-bridge`，并保持 ModelScope Code Workspace 标签页打开。刷新后聊天记录只显示最终回答；完整工具历史另存在 `toolRuns` 独立存储里，不参与请求上下文，也不随归档导出。
 - Go 的价格、额度与执行力度可能随时变化；共号违反条款，本文不提供做法。
 - 本项目不是 DeepSeek 官方项目，与 OpenCode 无隶属关系；使用前自行确认所接服务的条款与费用。
 

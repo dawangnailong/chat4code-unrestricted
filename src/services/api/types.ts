@@ -130,8 +130,23 @@ export type ServerToolBlock =
   | WebSearchToolResultBlock
   | WebFetchToolResultBlock
 
-/** 用于识别客户端工具调用的内容块类型 */
+/** 客户端工具调用的内容块类型；参数在流式中由 input_json_delta 拼成完整对象 */
 export type ToolUseBlock = { type: 'tool_use'; id: string; name: string; input: unknown }
+
+/** 客户端工具参数 schema（JSON Schema 的最小子集） */
+export type JsonSchema = {
+  type: 'object'
+  properties: Record<string, unknown>
+  required?: string[]
+  additionalProperties?: boolean
+}
+
+/** 客户端工具声明：由页面自己执行，模型只决定是否调用与传什么参数 */
+export type ClientToolDefinition = {
+  name: string
+  description: string
+  input_schema: JsonSchema
+}
 
 // ---------- 请求 ----------
 
@@ -167,12 +182,24 @@ export type WebSearchToolResultBlockParam = WebSearchToolResultBlock
 /** 只回传 read_link 结果；成功时原样保留 signature，供服务端解密恢复网页上下文 */
 export type WebFetchToolResultBlockParam = WebFetchToolResultBlock
 
+/** 客户端工具调用块：在工具往返的临时 transcript 里原样回放 */
+export type ClientToolUseBlockParam = ToolUseBlock
+
+/** 客户端工具结果块：作为 user 消息的内容回传；同一消息中必须排在最前面 */
+export type ToolResultBlockParam = {
+  type: 'tool_result'
+  tool_use_id: string
+  content: string
+  is_error?: boolean
+}
+
 export type AssistantBlockParam =
   | TextBlockParam
   | ThinkingBlock
   | ServerToolUseBlockParam
   | WebSearchToolResultBlockParam
   | WebFetchToolResultBlockParam
+  | ClientToolUseBlockParam
 
 /** 末尾 assistant 自动触发继续生成，无需 prefix 字段 */
 export type MessageParam =
@@ -180,7 +207,9 @@ export type MessageParam =
   | { role: 'latest_reminder'; content: string }
   | {
       role: 'user'
-      content: string | (FileBlockParam | TextBlockParam | InlineImageBlockParam)[]
+      content:
+        | string
+        | (FileBlockParam | TextBlockParam | InlineImageBlockParam | ToolResultBlockParam)[]
     }
   | { role: 'assistant'; content: AssistantBlockParam[] }
 
@@ -213,7 +242,7 @@ export type CreateMessageRequest = {
   top_p?: number
   /** 本次回复的输出上限（含思考 token）；不传时由服务端决定 */
   max_tokens?: number
-  tools: (DeepseekWebSearchTool | DeepseekReadUrlTool)[]
+  tools: (DeepseekWebSearchTool | DeepseekReadUrlTool | ClientToolDefinition)[]
   /** 省略时不携带（等同 low 档默认检查）；high 开启基础风控，默认档下发 high */
   safety_check?: { level: 'high' | 'low' }
   title?: { enabled: boolean }
@@ -244,6 +273,7 @@ export type ContentBlockDelta =
   | { type: 'thinking_delta'; thinking: string }
   | { type: 'signature_delta'; signature: string }
   | { type: 'citations_delta'; citation: TextCitation }
+  /** 客户端工具参数分片，按 SSE 顺序拼接后 JSON.parse */
   | { type: 'input_json_delta'; partial_json: string }
 
 /** 流式事件：SSE 的 event 名与 JSON 的 type 相同，以 message_stop 结束，不发送 [DONE] */

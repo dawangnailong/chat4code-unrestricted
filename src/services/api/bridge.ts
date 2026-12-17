@@ -9,6 +9,7 @@ import { parseModels, readCachedModels, writeCachedModels, type ModelOption } fr
 import { readMessageEvent } from './parseEvent.js'
 import type {
   AssistantBlockParam,
+  ClientToolDefinition,
   CreateMessageRequest,
   MessageParam,
   MessageStreamEvent,
@@ -50,9 +51,7 @@ const resolveBridgeModel = (model: string): string => {
     return MODEL_MAP[model] ?? model
   }
   const cached = readCachedModels('opencode-bridge') ?? []
-  const matched = cached.find(
-    (item) => /deepseek/i.test(item.id) && /flash/i.test(item.id)
-  )
+  const matched = cached.find((item) => /deepseek/i.test(item.id) && /flash/i.test(item.id))
   return matched?.id ?? MODEL_MAP['deepseek-flash'] ?? model
 }
 
@@ -229,10 +228,7 @@ export async function* streamViaBridge(
   const bridgeBody = toBridgeBody(body, options.maxTokens)
   let events: AsyncIterable<unknown>
   try {
-    events = await conversation.messages.create(
-      { ...bridgeBody, stream: true },
-      { signal }
-    )
+    events = await conversation.messages.create({ ...bridgeBody, stream: true }, { signal })
   } catch (error) {
     throw failBridge(error, signal)
   }
@@ -275,16 +271,28 @@ type BridgeImageBlock = {
   type: 'image'
   source: { type: 'base64'; media_type: string; data: string }
 }
-type BridgeContentBlock = BridgeTextBlock | BridgeImageBlock
+type BridgeThinkingBlock = { type: 'thinking'; thinking: string; signature: string }
+type BridgeToolUseBlock = { type: 'tool_use'; id: string; name: string; input: unknown }
+type BridgeToolResultBlock = {
+  type: 'tool_result'
+  tool_use_id: string
+  content: string
+  is_error?: boolean
+}
+type BridgeUserBlock = BridgeTextBlock | BridgeImageBlock | BridgeToolResultBlock
+type BridgeAssistantBlock = BridgeTextBlock | BridgeThinkingBlock | BridgeToolUseBlock
 type BridgeMessage =
-  | { role: 'user'; content: string | BridgeContentBlock[] }
-  | { role: 'assistant'; content: BridgeTextBlock[] }
+  | { role: 'user'; content: string | BridgeUserBlock[] }
+  | { role: 'assistant'; content: BridgeAssistantBlock[] }
+type BridgeClientTool = Pick<ClientToolDefinition, 'name' | 'description' | 'input_schema'>
 
 type BridgeBody = {
   model: string
   max_tokens: number
   system?: string
   messages: BridgeMessage[]
+  /** 只转发客户端工具定义；DeepSeek 服务端工具由桥接层丢弃 */
+  tools?: BridgeClientTool[]
   thinking?: { type: 'enabled' | 'disabled'; budget_tokens?: number }
   temperature?: number
   top_p?: number
@@ -303,6 +311,10 @@ export const toBridgeBody = (
   if (body.system) {
     result.system = body.system
   }
+  const tools = toBridgeTools(body.tools)
+  if (tools.length > 0) {
+    result.tools = tools
+  }
   if (body.thinking) {
     // Anthropic 的 enabled thinking 需要 budget_tokens；降级请求只有 type 时干脆不下发
     if (body.thinking.type === 'enabled' && body.thinking.budget_tokens) {
@@ -317,10 +329,16 @@ export const toBridgeBody = (
   if (body.top_p !== undefined) {
     result.top_p = body.top_p
   }
-  // 丢弃 safety_check / title / output_config / deepseek_* 工具：
-  // 它们不在 OpenCode 的 Anthropic 兼容层里（Bridge 只保留标准 Anthropic thinking/budget_tokens）。
+  // 丢弃 safety_check / title / output_config：它们不在 OpenCode 的 Anthropic 兼容层里。
   return result
 }
+
+const toBridgeTools = (tools: CreateMessageRequest['tools']): BridgeClientTool[] =>
+  tools.flatMap((tool) =>
+    'input_schema' in tool
+      ? [{ name: tool.name, description: tool.description, input_schema: tool.input_schema }]
+      : []
+  )
 
 const toBridgeMessages = (messages: MessageParam[]): BridgeMessage[] => {
   const out: BridgeMessage[] = []
@@ -328,13 +346,22 @@ const toBridgeMessages = (messages: MessageParam[]): BridgeMessage[] => {
 
   for (const message of messages) {
     if (message.role === 'latest_reminder') {
-      pendingReminder = pendingReminder ? `${pendingReminder}\n\n${message.content}` : message.content
+      pendingReminder = pendingReminder
+        ? `${pendingReminder}\n\n${message.content}`
+        : message.content
       continue
     }
     if (message.role === 'user') {
       const blocks = toUserContentBlocks(message.content)
       if (pendingReminder) {
-        blocks.unshift({ type: 'text', text: pendingReminder })
+        const reminder: BridgeTextBlock = { type: 'text', text: pendingReminder }
+        // 同一 user 消息里的 tool_result 必须排在最前面，提醒插在它们之后
+        const firstNonResult = blocks.findIndex((block) => block.type !== 'tool_result')
+        if (blocks.some((block) => block.type === 'tool_result')) {
+          blocks.splice(firstNonResult < 0 ? blocks.length : firstNonResult, 0, reminder)
+        } else {
+          blocks.unshift(reminder)
+        }
         pendingReminder = ''
       }
       if (blocks.length === 0) {
@@ -344,11 +371,11 @@ const toBridgeMessages = (messages: MessageParam[]): BridgeMessage[] => {
       continue
     }
     if (message.role === 'assistant') {
-      const text = toAssistantText(message.content)
-      if (text.trim() === '') {
+      const blocks = toAssistantContent(message.content)
+      if (blocks.length === 0) {
         continue
       }
-      out.push({ role: 'assistant', content: [{ type: 'text', text }] })
+      out.push({ role: 'assistant', content: blocks })
     }
   }
 
@@ -361,13 +388,23 @@ const toBridgeMessages = (messages: MessageParam[]): BridgeMessage[] => {
 
 const toUserContentBlocks = (
   content: Extract<MessageParam, { role: 'user' }>['content']
-): BridgeContentBlock[] => {
+): BridgeUserBlock[] => {
   if (typeof content === 'string') {
     return content ? [{ type: 'text', text: content }] : []
   }
-  return content.flatMap((block): BridgeContentBlock[] => {
+  return content.flatMap((block): BridgeUserBlock[] => {
     if (block.type === 'text') {
       return [{ type: 'text', text: block.text }]
+    }
+    if (block.type === 'tool_result') {
+      return [
+        {
+          type: 'tool_result',
+          tool_use_id: block.tool_use_id,
+          content: block.content,
+          ...(block.is_error ? { is_error: true } : {}),
+        },
+      ]
     }
     // DeepSeek 的 file_id 引用块与 bridge 通道无关，在这里丢弃；
     // base64 图片块在 reply.ts 装配时已是标准 Anthropic 形状，原样透传。
@@ -379,8 +416,26 @@ const toUserContentBlocks = (
   })
 }
 
-const toAssistantText = (blocks: AssistantBlockParam[]): string =>
-  blocks.flatMap((block): string[] => (block.type === 'text' ? [block.text] : [])).join('')
+const toAssistantContent = (blocks: AssistantBlockParam[]): BridgeAssistantBlock[] =>
+  blocks.flatMap((block): BridgeAssistantBlock[] => {
+    if (block.type === 'text') {
+      return block.text === '' ? [] : [{ type: 'text', text: block.text }]
+    }
+    if (block.type === 'thinking') {
+      return [
+        {
+          type: 'thinking',
+          thinking: block.thinking,
+          signature: block.signature ?? '',
+        },
+      ]
+    }
+    if (block.type === 'tool_use') {
+      return [{ type: 'tool_use', id: block.id, name: block.name, input: block.input }]
+    }
+    // DeepSeek 服务端工具块不在 OpenCode Anthropic 兼容层的输入里，跳过
+    return []
+  })
 
 // ---------------------------------------------------------------------------
 // 错误映射
