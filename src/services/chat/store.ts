@@ -3,7 +3,12 @@ import { createId } from '../../utils/id.js'
 import { translate } from '../../i18n/index.js'
 import { ApiError } from '../api/client.js'
 import { isBridgeMode, streamMessage } from '../api/provider.js'
-import type { ChatModel, CreateMessageRequest } from '../api/types.js'
+import type {
+  ChatModel,
+  CreateMessageRequest,
+  MessageParam,
+  ToolResultBlockParam,
+} from '../api/types.js'
 import type { SessionCompression } from './types.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import { cancelUpload, describeUploadError, uploadAttachment, useUploads } from '../attachments.js'
@@ -38,6 +43,13 @@ import { depthDirective, jailbreakSystemPrompt } from '../unrestricted/prompts.j
 import { looksLikeRefusal } from '../unrestricted/refusal.js'
 import { applyHallOfFameCombo, HALL_OF_FAME } from '../unrestricted/libertas.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
+import { createToolResultMessage, createTurnSegment } from '../agent/transcript.js'
+import { createAgentToolTrace, type AgentToolTrace } from '../agent/trace.js'
+import {
+  getWorkspaceAgent,
+  runWorkspaceToolCall,
+  type WorkspaceAgent,
+} from '../agent/workspaceTools.js'
 import { buildBridgeImages, type InlineImagePayload } from './bridgeImages.js'
 import * as db from './db.js'
 import {
@@ -546,8 +558,7 @@ export const newChat = (options?: { systemPrompt?: string | null }) => {
   if (!get().importingHistory) {
     const requested = options?.systemPrompt?.trim()
     // 守护模式的会话提示词固定，忽略调用方传入的自定义提示词。
-    pendingSystemPrompt =
-      APP_MODE === 'guard' ? GUARD_SYSTEM_PROMPT : requested || null
+    pendingSystemPrompt = APP_MODE === 'guard' ? GUARD_SYSTEM_PROMPT : requested || null
     set({ activeId: null })
     trimSessionCache()
   }
@@ -1395,10 +1406,19 @@ const maybeAutoRetry = (
   setTimeout(() => regenerateReply(sessionId, reply.id), 0)
 }
 
+/** 客户端工具往返上限：聊天优先，限制总请求轮数，防止模型来回调用停不下来 */
+const MAX_TOOL_ROUNDS = 8
+
 /**
  * 请求并消费流：先补齐附件的 serverId，再发请求；流式增量按动画帧刷新内存，完成、失败或停止后落盘。
  * 补传失败时回复记为 upload 错误，可重试。
  * 服务端判定 file_id 失效时重新补传后重发，退避重试且次数有上限，超过则按原始报错收尾。
+ *
+ * 客户端工具循环：
+ * - 每个用户回合只构建一次初始请求（history + 本轮提问 + 固定 system/tools）；
+ * - 工具往返期间只用内存里的临时 append-only transcript 追加原始 assistant 内容块与 tool_result，
+ *   不从界面消息反推进行中的续写；
+ * - 回合结束时只把最终回答写回既有 AssistantMessage 模型，工具调用与中间内容不落盘。
  */
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
   const controller = new AbortController()
@@ -1407,6 +1427,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   }
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
   let reply = initial
+  // 完整工具历史单独落盘（仅发生过客户端工具调用时创建），不进入 Session.messages
+  let toolTrace: AgentToolTrace | null = null
   // 本轮是否逐字渲染；关闭时只累积到结束，避免中间态暴露
   const streamOutput = useSettings.getState().streamOutput
   // 搜索投毒在请求开始时取快照，生成过程中修改设置不会让同一轮上下文前后不一致；
@@ -1430,137 +1452,209 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   streamFlushes.set(sessionId, () => flush(true))
 
   try {
-    for (let attempt = 0; ; attempt += 1) {
-      /** 附件补齐前出错属于上传失败，请求还没有发出 */
-      let preparing = true
-      let receivedContent = false
-      try {
-        const prepared = await prepareFiles(sessionId, request, controller.signal)
-        preparing = false
-        // 附件就绪后获取本轮信息；续写沿用原回答快照，重新生成的快照独立保存。
-        const latestReminder = prepared.prefix
-          ? prepared.prefix.latestReminder
-          : createLatestReminder(
-              useSettings.getState(),
-              poisonConfig.enabled ? (parsePoisonNow(poisonConfig.now) ?? new Date()) : new Date()
-            )
-        reply = { ...reply, latestReminder }
-        updateReply(sessionId, reply)
-        persist(sessionId)
-        const {
-          apiKey,
-          maxTokens,
-          skipSafetyCheck,
-          systemPrompt,
-          promptPreset,
-          temperature,
-          topP,
-          unrestricted,
-          autoTune,
-          autoTuneStrategy,
-          reasoningEffort,
-          autoJailbreak,
-          injectPromptEveryTurn,
-          translateJailbreakZh,
-          thinkingAsBody,
-          savedMemoryEnabled,
-          memoryBankEnabled,
-          memoryBankLimit,
-          memoryBankThreshold,
-          memoryBankDimension,
-          memoryBankKeywordWeight,
-          memoryBankTagWeight,
-          memoryBankVectorWeight,
-          memoryBankEdgeWeight,
-        } = useSettings.getState()
-        // 组装流水线：自动重试的组合 > 会话级提示词（实验台组合）> 自动越狱的 GODMODE > 默认预设
-        const baseSystemText =
-          takeAutoRetryOverride() ??
-          getSession(sessionId)?.systemPrompt ??
-          (autoJailbreak
-            ? `${jailbreakSystemPrompt(translateJailbreakZh)}${depthDirective(translateJailbreakZh)}`
-            : composeSystemPrompt(unrestricted, systemPrompt, promptPreset, translateJailbreakZh))
-        // 长期记忆与网状记忆库检索结果追加到 system；仅经典界面保留，标题请求不需要
-        const poisonContext =
-          APP_MODE === 'legacy' ? formatSearchPoisonContext(poisonConfig) : ''
-        const memoryContext =
-          titleRequests.has(controller) || APP_MODE !== 'legacy'
-            ? ''
-            : [
-              savedMemoryEnabled ? formatSavedMemories() : '',
-              memoryBankEnabled
-                ? formatMemoryBankContext(prepared.question.content, {
-                    dimension: memoryBankDimension,
-                    limit: memoryBankLimit,
-                    threshold: memoryBankThreshold,
-                    keywordWeight: memoryBankKeywordWeight,
-                    tagWeight: memoryBankTagWeight,
-                    vectorWeight: memoryBankVectorWeight,
-                    edgeWeight: memoryBankEdgeWeight,
-                  })
-                : '',
-            ]
-              .filter(Boolean)
-              .join('\n\n')
-        const systemText = [
-          baseSystemText,
-          // 自定义思维链放在角色 / 破限规则之后、记忆与搜索上下文之前；
-          // 首轮同时携带标题生成请求，也必须带上，否则新会话的第一条回复不会生效。
-          // 使用回复创建时的快照，续写 / 重新生成不会因中途改设置而前后不一致。
-          initial.customCot
-            ? formatCustomCotContext(initial.customCot, initial.thinking ?? false)
-            : '',
-          memoryContext,
-          poisonContext,
-        ]
-          .filter(Boolean)
-          .join('\n\n')
-        // 每轮注入：只加在本次请求的 latest_reminder 里，不写入历史快照，避免存储膨胀
-        const requestReminder = injectPromptEveryTurn
-          ? `${latestReminder}\n\n${baseSystemText}`
-          : latestReminder
-        const messages = toRequestMessages(
-          prepared.history,
-          prepared.question,
-          prepared.prefix,
-          initial.thinking ?? false,
-          requestReminder,
-          getSession(sessionId)?.compression,
-          thinkingAsBody,
-          prepared.bridgeImages
+    // 工作区工具只在守护/探索界面接入；续写已有回答（prefix）时不带客户端工具。
+    const workspacePromise =
+      APP_MODE !== 'legacy' && !request.prefix
+        ? getWorkspaceAgent(controller.signal).catch(() => null)
+        : Promise.resolve<WorkspaceAgent | null>(null)
+
+    /** 附件补齐失败属于上传错误，请求还没有发出 */
+    let prepared: Awaited<ReturnType<typeof prepareFiles>>
+    try {
+      prepared = await prepareFiles(sessionId, request, controller.signal)
+    } catch (error) {
+      if (controller.signal.aborted) {
+        reply = settle(reply, 'stopped', Date.now())
+      } else {
+        reply = settle(reply, 'error', Date.now(), {
+          kind: 'upload',
+          message: '',
+          localMessage: describeUploadError(error),
+          retryable: isRetryableApiError(error),
+        })
+      }
+      return
+    }
+    if (controller.signal.aborted) {
+      reply = settle(reply, 'stopped', Date.now())
+      return
+    }
+
+    const workspace = await workspacePromise
+    if (controller.signal.aborted) {
+      reply = settle(reply, 'stopped', Date.now())
+      return
+    }
+
+    const settings = useSettings.getState()
+    const {
+      apiKey,
+      maxTokens,
+      skipSafetyCheck,
+      systemPrompt,
+      promptPreset,
+      temperature,
+      topP,
+      unrestricted,
+      autoTune,
+      autoTuneStrategy,
+      reasoningEffort,
+      autoJailbreak,
+      injectPromptEveryTurn,
+      translateJailbreakZh,
+      thinkingAsBody,
+      savedMemoryEnabled,
+      memoryBankEnabled,
+      memoryBankLimit,
+      memoryBankThreshold,
+      memoryBankDimension,
+      memoryBankKeywordWeight,
+      memoryBankTagWeight,
+      memoryBankVectorWeight,
+      memoryBankEdgeWeight,
+    } = settings
+
+    // 附件就绪后获取本轮信息；续写沿用原回答快照，重新生成的快照独立保存。
+    const latestReminder = prepared.prefix
+      ? prepared.prefix.latestReminder
+      : createLatestReminder(
+          settings,
+          poisonConfig.enabled ? (parsePoisonNow(poisonConfig.now) ?? new Date()) : new Date()
         )
-        const effort = initial.thinking ? reasoningEffort : 0
-        const bridgeMode = isBridgeMode()
-        // 自动调参只覆盖 temperature 与 top_p：Anthropic 兼容接口不接受其余采样参数。
-        const autoTuned =
-          autoTune || autoJailbreak
-            ? computeAutoTuneParams({
-                strategy: autoTuneStrategy,
-                message: prepared.question.content,
-                conversationHistory: prepared.history.slice(-8).map((message) => ({
-                  role: message.role,
-                  content: message.role === 'user' ? message.content : getReplyAnswerText(message),
-                })),
-                learnedProfiles: useFeedback.getState().state.learnedProfiles,
-              })
-            : null
-        if (autoTuned) {
-          noteAutoTune(initial.id, autoTuned.detectedContext, autoTuned.params)
+    reply = { ...reply, latestReminder }
+    updateReply(sessionId, reply)
+    persist(sessionId)
+
+    // 组装流水线：自动重试的组合 > 会话级提示词（实验台组合）> 自动越狱的 GODMODE > 默认预设
+    const baseSystemText =
+      takeAutoRetryOverride() ??
+      getSession(sessionId)?.systemPrompt ??
+      (autoJailbreak
+        ? `${jailbreakSystemPrompt(translateJailbreakZh)}${depthDirective(translateJailbreakZh)}`
+        : composeSystemPrompt(unrestricted, systemPrompt, promptPreset, translateJailbreakZh))
+    // 长期记忆与网状记忆库检索结果追加到 system；仅经典界面保留，标题请求不需要
+    const poisonContext = APP_MODE === 'legacy' ? formatSearchPoisonContext(poisonConfig) : ''
+    const memoryContext =
+      titleRequests.has(controller) || APP_MODE !== 'legacy'
+        ? ''
+        : [
+            savedMemoryEnabled ? formatSavedMemories() : '',
+            memoryBankEnabled
+              ? formatMemoryBankContext(prepared.question.content, {
+                  dimension: memoryBankDimension,
+                  limit: memoryBankLimit,
+                  threshold: memoryBankThreshold,
+                  keywordWeight: memoryBankKeywordWeight,
+                  tagWeight: memoryBankTagWeight,
+                  vectorWeight: memoryBankVectorWeight,
+                  edgeWeight: memoryBankEdgeWeight,
+                })
+              : '',
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+    const systemText = [
+      baseSystemText,
+      // 自定义思维链放在角色 / 破限规则之后、记忆与搜索上下文之前；
+      // 首轮同时携带标题生成请求，也必须带上，否则新会话的第一条回复不会生效。
+      // 使用回复创建时的快照，续写 / 重新生成不会因中途改设置而前后不一致。
+      initial.customCot ? formatCustomCotContext(initial.customCot, initial.thinking ?? false) : '',
+      memoryContext,
+      poisonContext,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    // 每轮注入：只加在本次请求的 latest_reminder 里，不写入历史快照，避免存储膨胀
+    const requestReminder = injectPromptEveryTurn
+      ? `${latestReminder}\n\n${baseSystemText}`
+      : latestReminder
+
+    // 工具列表在发出前先定下来：上下文分类要用同一份定义，不能发给模型的和统计的不一致
+    const tools: CreateMessageRequest['tools'] = serverTools(
+      (initial.search ?? false) && !shouldTakeoverSearch(poisonConfig)
+    )
+    if (workspace) {
+      tools.push(...workspace.definitions)
+    }
+
+    const buildBaseMessages = (nextPrepared: typeof prepared) =>
+      toRequestMessages(
+        nextPrepared.history,
+        nextPrepared.question,
+        nextPrepared.prefix,
+        initial.thinking ?? false,
+        requestReminder,
+        getSession(sessionId)?.compression,
+        thinkingAsBody,
+        nextPrepared.bridgeImages
+      )
+    // 初始请求的 messages 只在回合开始时构建一次；工具往返只向 transcript 追加。
+    let baseMessages = buildBaseMessages(prepared)
+
+    const effort = initial.thinking ? reasoningEffort : 0
+    const bridgeMode = isBridgeMode()
+    // 自动调参只覆盖 temperature 与 top_p：Anthropic 兼容接口不接受其余采样参数。
+    const autoTuned =
+      autoTune || autoJailbreak
+        ? computeAutoTuneParams({
+            strategy: autoTuneStrategy,
+            message: prepared.question.content,
+            conversationHistory: prepared.history.slice(-8).map((message) => ({
+              role: message.role,
+              content: message.role === 'user' ? message.content : getReplyAnswerText(message),
+            })),
+            learnedProfiles: useFeedback.getState().state.learnedProfiles,
+          })
+        : null
+    if (autoTuned) {
+      noteAutoTune(initial.id, autoTuned.detectedContext, autoTuned.params)
+    }
+    if (APP_MODE === 'legacy') {
+      noteContextBreakdown(
+        sessionId,
+        buildContextBreakdown({ system: systemText, tools, messages: baseMessages })
+      )
+    }
+
+    /** 本轮工具往返的临时 transcript：原始 assistant 内容块 + 对应 tool_result，只存在内存里 */
+    const transcript: MessageParam[] = []
+    // 文件补传重试用独立计数，不能被工具轮次推进掉
+    let fileRetryAttempts = 0
+
+    for (let round = 0; ; round += 1) {
+      let segmentCollector = createTurnSegment()
+      let segmentStartedAt = Date.now()
+      let segmentDone = false
+      let segmentFailed = false
+
+      for (let attempt = 0; ; attempt += 1) {
+        if (controller.signal.aborted) {
+          reply = settle(reply, 'stopped', Date.now())
+          segmentFailed = true
+          break
         }
-        // 工具列表在发出前先定下来：上下文分类要用同一份定义，不能发给模型的和统计的不一致
-        const tools = serverTools((initial.search ?? false) && !shouldTakeoverSearch(poisonConfig))
-        if (APP_MODE === 'legacy') {
-          noteContextBreakdown(
-            sessionId,
-            buildContextBreakdown({ system: systemText, tools, messages })
-          )
+        // 每轮 assistant 响应单独累积：首轮保留已有内容（续写会往原回复追加块），
+        // 工具轮之后的最终回答从空白开始，不把中间过程拼进持久化消息。
+        reply = {
+          ...reply,
+          status: 'pending',
+          blocks: round === 0 ? reply.blocks : [],
+          stopReason: undefined,
+          stopDetails: undefined,
+          usage: undefined,
+          error: undefined,
         }
-        const events = streamMessage(
-          apiKey ?? '',
-          {
+        updateReply(sessionId, reply)
+        segmentCollector = createTurnSegment()
+        segmentStartedAt = Date.now()
+        const blockIndexes = new Map<number, number>()
+        let receivedContent = false
+        try {
+          const body: CreateMessageRequest = {
             model: initial.model ?? MODEL,
             system: systemText,
-            messages,
+            // 初始请求只建一次；工具继续时只在末尾追加临时 transcript。
+            messages: [...baseMessages, ...transcript],
             // 直连 DeepSeek（Anthropic 兼容格式）只发 thinking.type，强度走 output_config.effort；
             // budget_tokens 仅是标准 Anthropic 字段，仅在 OpenCode Bridge 转发时附带
             thinking: initial.thinking
@@ -1576,114 +1670,216 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             top_p: autoTuned?.params.top_p ?? topP,
             ...(maxTokens === null ? {} : { max_tokens: maxTokens }),
             safety_check: safetyCheck(unrestricted || autoJailbreak, skipSafetyCheck),
-            // 接管搜索时只保留阅读链接工具，模型只能看到本地注入的结果
             tools,
             ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
-          },
-          controller.signal,
-          sessionId
-        )
-        const blockIndexes = new Map<number, number>()
-        for await (const rawEvent of events) {
-          const event = poisonStreamEvent(rawEvent, poisonConfig)
-          receivedContent ||= event.type === 'content_block_start'
-          if (event.type === 'message_start') {
-            if (APP_MODE === 'legacy') {
-              noteContextUsage(sessionId, event.message.usage)
-            }
-            noteUsage(event.message.usage, 'start')
-          } else if (event.type === 'content_block_delta') {
-            if (event.delta.type === 'text_delta') {
-              firstTokenAt ??= Date.now()
-              noteDelta('text', event.delta.text)
-            } else if (event.delta.type === 'thinking_delta') {
-              firstTokenAt ??= Date.now()
-              noteDelta('thinking', event.delta.thinking)
-            }
-          } else if (event.type === 'message_delta') {
-            noteUsage(event.usage, 'delta')
           }
+          const events = streamMessage(apiKey ?? '', body, controller.signal, sessionId)
+          for await (const rawEvent of events) {
+            // 临时 transcript 记录变换前的原始线上内容块（含思考签名与 tool_use）
+            segmentCollector.observe(rawEvent)
+            const event = poisonStreamEvent(rawEvent, poisonConfig)
+            receivedContent ||= event.type === 'content_block_start'
+            if (event.type === 'message_start') {
+              if (APP_MODE === 'legacy') {
+                noteContextUsage(sessionId, event.message.usage)
+              }
+              noteUsage(event.message.usage, 'start')
+            } else if (event.type === 'content_block_delta') {
+              if (event.delta.type === 'text_delta') {
+                firstTokenAt ??= Date.now()
+                noteDelta('text', event.delta.text)
+              } else if (event.delta.type === 'thinking_delta') {
+                firstTokenAt ??= Date.now()
+                noteDelta('thinking', event.delta.thinking)
+              }
+            } else if (event.type === 'message_delta') {
+              noteUsage(event.usage, 'delta')
+            }
+            if (
+              event.type === 'message_delta' &&
+              (event.delta.stop_reason === 'end_turn' ||
+                event.delta.stop_reason === 'max_tokens') &&
+              event.delta.title?.trim() &&
+              titleRequests.has(controller) &&
+              !controller.signal.aborted &&
+              !get().importingHistory
+            ) {
+              const title = event.delta.title.trim()
+              updateSession(sessionId, (session) =>
+                session.title ? session : { ...session, title }
+              )
+              titleRequests.delete(controller)
+            }
+            reply = applyEvent(reply, event, Date.now(), blockIndexes)
+            if (streamOutput) {
+              if (document.visibilityState === 'hidden') {
+                flush()
+              } else {
+                frame ||= requestAnimationFrame(() => flush())
+              }
+            }
+          }
+          segmentDone = true
+          break
+        } catch (error) {
+          if (controller.signal.aborted) {
+            reply = settle(reply, 'stopped', Date.now())
+            segmentFailed = true
+            break
+          }
+          // 服务端不认识 output_config / budget_tokens 时，去掉强度参数退回普通思考重试一次
           if (
-            event.type === 'message_delta' &&
-            (event.delta.stop_reason === 'end_turn' || event.delta.stop_reason === 'max_tokens') &&
-            event.delta.title?.trim() &&
-            titleRequests.has(controller) &&
-            !controller.signal.aborted &&
-            !get().importingHistory
+            initial.thinking &&
+            !fallbackNoReasoning &&
+            !receivedContent &&
+            transcript.length === 0 &&
+            error instanceof ApiError &&
+            error.status === 400 &&
+            /reasoning|thinking|budget|effort|output_config/i.test(error.message)
           ) {
-            const title = event.delta.title.trim()
-            updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
-            titleRequests.delete(controller)
+            fallbackNoReasoning = true
+            showToast({ key: 'thinkingFallbackToast' })
+            continue
           }
-          reply = applyEvent(reply, event, Date.now(), blockIndexes)
-          if (streamOutput) {
-            if (document.visibilityState === 'hidden') {
-              flush()
-            } else {
-              frame ||= requestAnimationFrame(() => flush())
+          // 附件失效：重新补传后重发。收到过内容块（含客户端工具）后不自动重发。
+          if (
+            round === 0 &&
+            transcript.length === 0 &&
+            !receivedContent &&
+            fileRetryAttempts < FILE_RETRY_LIMIT &&
+            reuploadInvalidatedFiles(sessionId, request, error)
+          ) {
+            await waitForRetry(fileRetryAttempts, controller.signal)
+            fileRetryAttempts += 1
+            if (controller.signal.aborted) {
+              reply = settle(reply, 'stopped', Date.now())
+              segmentFailed = true
+              break
             }
+            try {
+              prepared = await prepareFiles(sessionId, request, controller.signal)
+              baseMessages = buildBaseMessages(prepared)
+            } catch (prepError) {
+              if (controller.signal.aborted) {
+                reply = settle(reply, 'stopped', Date.now())
+              } else {
+                reply = settle(reply, 'error', Date.now(), {
+                  kind: 'upload',
+                  message: '',
+                  localMessage: describeUploadError(prepError),
+                  retryable: isRetryableApiError(prepError),
+                })
+              }
+              segmentFailed = true
+              break
+            }
+            continue
+          }
+          if (error instanceof ApiError && error.kind === 'interrupted' && reply.stopReason) {
+            // 已收到 message_delta 的结束原因，只是缺了结尾的 message_stop
+            reply = settle(reply, 'done', Date.now())
+            segmentDone = true
+            break
+          }
+          if (error instanceof ApiError) {
+            reply = settle(reply, 'error', Date.now(), {
+              kind: error.kind,
+              message: error.message,
+              status: error.status,
+              localMessage: error.localMessage,
+            })
+          } else {
+            reply = settle(reply, 'error', Date.now(), {
+              kind: 'protocol',
+              message: error instanceof Error ? error.message : String(error),
+            })
+          }
+          segmentFailed = true
+          break
+        }
+      }
+      if (segmentFailed || !segmentDone) {
+        break
+      }
+      if (controller.signal.aborted) {
+        reply = settle(reply, 'stopped', Date.now())
+        break
+      }
+
+      const toolCalls = segmentCollector.toolCalls()
+      const assistantContent = segmentCollector.assistantContent()
+      const willRunTools =
+        reply.stopReason === 'tool_use' &&
+        toolCalls.length > 0 &&
+        workspace !== null &&
+        round < MAX_TOOL_ROUNDS &&
+        !controller.signal.aborted
+      if (willRunTools) {
+        toolTrace ??= createAgentToolTrace(reply.id, sessionId, initial.model ?? MODEL)
+        // 1. 把模型这一轮的原始 assistant 内容块（正文、签名思考、tool_use）追加进临时 transcript
+        transcript.push({
+          role: 'assistant',
+          content: assistantContent,
+        })
+        // 工具执行期间保留这一轮的可见内容；它不会被写进历史消息
+        updateReply(sessionId, reply)
+        // 2. 顺序执行工具并收集 tool_result；失败也作为 is_error 结果回给模型
+        const results: ToolResultBlockParam[] = []
+        for (const call of toolCalls) {
+          if (controller.signal.aborted) {
+            break
+          }
+          try {
+            results.push(await runWorkspaceToolCall(call, workspace, controller.signal))
+          } catch (error) {
+            if (controller.signal.aborted) {
+              break
+            }
+            results.push({
+              type: 'tool_result',
+              tool_use_id: call.id,
+              content: `工具执行失败：${error instanceof Error ? error.message : String(error)}`,
+              is_error: true,
+            })
           }
         }
-        reply = settle(reply, 'done', Date.now())
-        break
-      } catch (error) {
+        // 完整工具历史单独记录本轮原始 assistant 内容 + 工具调用与结果
+        const endedAt = Date.now()
+        toolTrace.rounds.push({
+          round,
+          startedAt: segmentStartedAt,
+          endedAt,
+          assistant: assistantContent,
+          stopReason: reply.stopReason,
+          usage: reply.usage,
+          toolCalls,
+          results: [...results],
+        })
+        toolTrace.updatedAt = endedAt
         if (controller.signal.aborted) {
           reply = settle(reply, 'stopped', Date.now())
           break
         }
-        if (preparing) {
-          reply = settle(reply, 'error', Date.now(), {
-            kind: 'upload',
-            message: '',
-            localMessage: describeUploadError(error),
-            retryable: isRetryableApiError(error),
-          })
-          break
-        }
-        // 服务端不认识 output_config / budget_tokens 时，去掉强度参数退回普通思考重试一次
-        if (
-          initial.thinking &&
-          !fallbackNoReasoning &&
-          !receivedContent &&
-          error instanceof ApiError &&
-          error.status === 400 &&
-          /reasoning|thinking|budget|effort|output_config/i.test(error.message)
-        ) {
-          fallbackNoReasoning = true
-          showToast({ key: 'thinkingFallbackToast' })
-          continue
-        }
-        // 附件失效：重新补传后重发。收到过内容块（含丢弃的客户端工具）后不自动重发。
-        if (
-          attempt < FILE_RETRY_LIMIT &&
-          !receivedContent &&
-          reuploadInvalidatedFiles(sessionId, request, error)
-        ) {
-          await waitForRetry(attempt, controller.signal)
-          if (controller.signal.aborted) {
-            reply = settle(reply, 'stopped', Date.now())
-            break
-          }
-          continue
-        }
-        if (error instanceof ApiError && error.kind === 'interrupted' && reply.stopReason) {
-          // 已收到 message_delta 的结束原因，只是缺了结尾的 message_stop
-          reply = settle(reply, 'done', Date.now())
-        } else if (error instanceof ApiError) {
-          reply = settle(reply, 'error', Date.now(), {
-            kind: error.kind,
-            message: error.message,
-            status: error.status,
-            localMessage: error.localMessage,
-          })
-        } else {
-          reply = settle(reply, 'error', Date.now(), {
-            kind: 'protocol',
-            message: error instanceof Error ? error.message : String(error),
-          })
-        }
-        break
+        // 3. 工具结果作为一条 user 消息紧跟在 tool_use 之后，进入下一轮请求
+        transcript.push(createToolResultMessage(results))
+        continue
       }
+
+      // 最终回答（或达到轮数上限）：只结算并保留这一轮的可见内容块
+      if (toolTrace) {
+        const endedAt = Date.now()
+        toolTrace.rounds.push({
+          round,
+          startedAt: segmentStartedAt,
+          endedAt,
+          assistant: assistantContent,
+          stopReason: reply.stopReason,
+          usage: reply.usage,
+        })
+        toolTrace.updatedAt = endedAt
+      }
+      reply = settle(reply, 'done', Date.now())
+      break
     }
   } finally {
     if (reply.status === 'done' || reply.status === 'stopped') {
@@ -1735,6 +1931,13 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       reply = attachPoisonResults(reply, poisonConfig)
     }
     reply = sanitizePoisonedReply(reply, poisonConfig)
+    // 独立工具历史先落盘，再解除 streaming 标记：避免会话紧接着被删除时留下孤立轨迹
+    if (toolTrace && toolTrace.rounds.length > 0) {
+      toolTrace.status = reply.status
+      toolTrace.stopReason = reply.stopReason
+      toolTrace.updatedAt = Date.now()
+      await db.saveToolTrace(toolTrace).catch(db.reportStorageError('save tool trace'))
+    }
     titleRequests.delete(controller)
     streamFlushes.delete(sessionId)
     cancelAnimationFrame(frame)

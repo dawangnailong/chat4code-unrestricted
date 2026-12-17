@@ -9,9 +9,10 @@ import {
 } from '../vault/crypto.js'
 import { getDataKey } from '../vault/store.js'
 import { toSessionSummary, type Session, type SessionSummary } from './types.js'
+import type { AgentToolTrace } from '../agent/trace.js'
 
 /** IndexedDB 存储结构版本；新增或调整存储、索引时递增。 */
-const DB_VERSION = 11
+const DB_VERSION = 12
 
 /** 每种模式一个独立数据库；经典界面沿用原来的 chat-demo。 */
 const DB_NAME = APP_MODE === 'legacy' ? 'chat-demo' : `chat-demo-${APP_MODE}`
@@ -38,6 +39,12 @@ interface ChatDB extends DBSchema {
   }
   /** 当前使用的文件原件 */
   files: { key: string; value: StoredFile }
+  /** 完整工具历史：独立于 Session.messages 的调试轨迹，按回复 id 存储并按会话索引 */
+  toolRuns: {
+    key: string
+    value: AgentToolTrace
+    indexes: { sessionId: string }
+  }
   /**
    * 历史导入的暂存：导入过程中会话与原件只写入这两个存储，`sessions` / `files` 保持不变；
    * 全部校验通过后在一个事务中替换正式数据并清空暂存，失败时只清空暂存。
@@ -123,6 +130,31 @@ const openSummary = async (record: StoredSessionSummary): Promise<StoredSessionS
   return decryptJsonBytes<StoredSessionSummary>(key, record.sealed)
 }
 
+const sealToolTrace = async (trace: AgentToolTrace): Promise<AgentToolTrace> => {
+  const key = requireDataKey()
+  if (!key) {
+    return trace
+  }
+  const sealed = await encryptJsonBytes(key, trace)
+  return {
+    __vault: 1,
+    id: trace.id,
+    sessionId: trace.sessionId,
+    sealed,
+  } as unknown as AgentToolTrace
+}
+
+const openToolTrace = async (record: AgentToolTrace): Promise<AgentToolTrace> => {
+  const key = requireDataKey()
+  if (!key) {
+    return record
+  }
+  if (!isSealedEnvelope(record)) {
+    throw new Error('Not an encrypted vault tool trace record.')
+  }
+  return decryptJsonBytes<AgentToolTrace>(key, record.sealed)
+}
+
 const sealFile = async (file: StoredFile): Promise<StoredFile> => {
   const key = requireDataKey()
   if (!key) {
@@ -189,6 +221,12 @@ const getDB = () =>
       if (!summaries.indexNames.contains('fileIds')) {
         summaries.createIndex('fileIds', 'fileIds', { multiEntry: true })
       }
+      const toolRuns = db.objectStoreNames.contains('toolRuns')
+        ? tx.objectStore('toolRuns')
+        : db.createObjectStore('toolRuns', { keyPath: 'id' })
+      if (!toolRuns.indexNames.contains('sessionId')) {
+        toolRuns.createIndex('sessionId', 'sessionId')
+      }
     },
   }).catch((error: unknown) => {
     // 打开失败后允许界面重试，避免一直复用已拒绝的 Promise。
@@ -251,7 +289,10 @@ export const renameSession = async (id: string, title: string): Promise<void> =>
 
 /** 删除会话，仅清理已无会话引用的本地原件；远端文件不删。 */
 export const deleteSession = async (sessionId: string): Promise<void> => {
-  const tx = (await getDB()).transaction(['sessions', 'sessionSummaries', 'files'], 'readwrite')
+  const tx = (await getDB()).transaction(
+    ['sessions', 'sessionSummaries', 'files', 'toolRuns'],
+    'readwrite'
+  )
   await Promise.all([
     (async () => {
       try {
@@ -259,6 +300,10 @@ export const deleteSession = async (sessionId: string): Promise<void> => {
         const summary = await summaries.get(sessionId)
         await tx.objectStore('sessions').delete(sessionId)
         await summaries.delete(sessionId)
+        const traces = tx.objectStore('toolRuns')
+        for (const key of await traces.index('sessionId').getAllKeys(sessionId)) {
+          await traces.delete(key)
+        }
         for (const id of summary?.fileIds ?? []) {
           if ((await summaries.index('fileIds').count(id)) === 0) {
             await tx.objectStore('files').delete(id)
@@ -352,13 +397,15 @@ export const commitStaging = async (): Promise<SessionSummary[]> => {
   const summaries = opened.map(toSessionSummary)
 
   const tx = db.transaction(
-    ['sessions', 'sessionSummaries', 'files', 'sessionsStaging', 'filesStaging'],
+    ['sessions', 'sessionSummaries', 'files', 'sessionsStaging', 'filesStaging', 'toolRuns'],
     'readwrite'
   )
   try {
     await tx.objectStore('sessions').clear()
     await tx.objectStore('sessionSummaries').clear()
     await tx.objectStore('files').clear()
+    // 导入归档不含工具轨迹；整体替换历史时同时清掉旧轨迹，避免留下孤立记录
+    await tx.objectStore('toolRuns').clear()
     for (const record of stagingSessions) {
       await tx.objectStore('sessions').put(record)
     }
@@ -380,6 +427,28 @@ export const commitStaging = async (): Promise<SessionSummary[]> => {
     throw error
   }
   return summaries
+}
+
+// ---------- 完整工具历史（独立存储，不进入聊天消息模型） ----------
+
+export const saveToolTrace = async (trace: AgentToolTrace): Promise<void> => {
+  const sealed = await sealToolTrace(trace)
+  await (await getDB()).put('toolRuns', sealed)
+}
+
+export const loadToolTrace = async (id: string): Promise<AgentToolTrace | undefined> => {
+  const record = await (await getDB()).get('toolRuns', id)
+  return record ? openToolTrace(record) : undefined
+}
+
+/** 按会话列出工具轨迹；不传 sessionId 时返回全部，按更新时间倒序。 */
+export const listToolTraces = async (sessionId?: string): Promise<AgentToolTrace[]> => {
+  const db = await getDB()
+  const records = sessionId
+    ? await db.getAllFromIndex('toolRuns', 'sessionId', sessionId)
+    : await db.getAll('toolRuns')
+  const opened = await Promise.all(records.map((record) => openToolTrace(record)))
+  return opened.sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
 /** 本地存储失败不打断对话，只在控制台留痕 */
